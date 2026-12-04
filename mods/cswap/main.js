@@ -1,6 +1,7 @@
 // The Claude account cswap has active, how much of its 5-hour and 7-day limits are used, and a picker to switch.
 // Reads `cswap list --json` every minute while the window shows; the ↻ in its header refreshes now.
 // The picker is a popup copy of this mod (props.picker) that runs `cswap switch <n>`.
+// Clicking the card opens the accounts dialog (props.accounts): every account, every limit, resets and pace.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, theme, checking, window, props, openOverlay, closeOverlay, shared, setShared, notify } from "herdr";
@@ -46,6 +47,7 @@ export default class Cswap extends View {
     const p = props();
     this.error = null; this.loading = false;
     if (p?.picker) { this.picker = true; this.overlay = p.overlay; return; }
+    if (p?.accounts) { this.details = true; this.overlay = p.overlay; if (!checking()) this.load(cx); return; }
     if (checking()) return;
     this.load(cx);
     cx.timer.every(15000, cx => { if (shown() && Date.now() - (this.at || 0) >= POLL) this.load(cx); });
@@ -64,6 +66,10 @@ export default class Cswap extends View {
   openPicker() {
     const n = (store.data?.accounts || []).length || 1;
     openOverlay({ mod: "cswap", props: { picker: true }, kind: "popup", width: 320, height: Math.min(520, 52 + n * 64) });
+  }
+
+  openDetails() {
+    openOverlay({ mod: "cswap", props: { accounts: true }, kind: "dialog", width: 600, height: 0.85 });
   }
 
   // One limit: label, a thin bar, percent and time to reset.
@@ -88,13 +94,15 @@ export default class Cswap extends View {
   render(cx) {
     shared("cswap.rev");  // re-render when another copy refreshes the list
     if (this.picker) return this.renderPicker();
+    if (this.details) return this.renderDetails();
     const t = theme(), d = store.data, a = activeOf(d), total = (d?.accounts || []).length;
     const narrow = (this.size?.width ?? 999) < 120;
     const root = v_flex().id("root").size_full().px(narrow ? 0 : 12).py(10).gap(8).bg(t.chrome).text_color(t.foreground)
       .on_size_change((size, cx) => { this.size = size; cx.notify(); });
-    // A folded sidebar (a rail): the account number and each limit's percent, stacked; click to switch.
+    root.hover(s => s.bg(t.hover)).on_click(() => this.openDetails());
+    // A folded sidebar (a rail): the account number and each limit's percent, stacked; click for every account.
     if (narrow) {
-      return root.items_center().gap(6).hover(s => s.bg(t.hover)).on_click(() => this.openPicker())
+      return root.items_center().gap(6)
         .child(this.badge(a || { number: this.loading ? "…" : "?" }, 22))
         .when(!!a, el => el
           .child(div().text_size(10.5).font_semibold().text_color(level(pctOf(a.usage?.fiveHour))).child(`${pctOf(a.usage?.fiveHour)}%`))
@@ -131,6 +139,85 @@ export default class Cswap extends View {
       .when(!!this.error, el => el.child(div().text_size(10.5).text_color(t.blocked).truncate().child(`! ${this.error}`)));
   }
 
+  // ---- the accounts dialog (an overlay copy with props.accounts) ----
+  // A limit in full: percent, a bar with a tick where steady use would be by now, reset time and pace.
+  limit(id, label, u) {
+    const t = theme(), pct = pctOf(u), c = level(pct), exp = Number(u?.expectedPct);
+    const hasPace = Number.isFinite(exp);
+    const when = iso => { const d = new Date(iso); return Number.isNaN(+d) ? "" : d.toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }); };
+    let pace = null;
+    if (pct >= 100) pace = { text: "used up", color: RED };
+    else if (u?.willLastToReset === false && u?.projectedExhaustionAt) pace = { text: `runs out ~${when(u.projectedExhaustionAt)}`, color: ORANGE };
+    else if (u?.aheadOfPace === true) pace = { text: "ahead of pace", color: YELLOW };
+    else if (u?.willLastToReset === true || u?.aheadOfPace === false) pace = { text: "will last", color: GREEN };
+    return v_flex().id(id).gap(4)
+      .child(h_flex().gap(8).items_center()
+        .child(div().text_size(12).text_color(t.foreground).child(label))
+        .child(div().flex_1())
+        .when(!!pace, el => el.child(div().text_size(10.5).text_color(pace.color).child(pace.text)))
+        .child(div().w(40).text_right().text_size(12.5).font_semibold().text_color(c).child(`${pct}%`)))
+      .child(div().relative().h(6).w_full().rounded(3).bg(t.raised)
+        .child(div().h_full().rounded(3).bg(c).w(`${pct}%`))
+        .when(hasPace && exp > 0 && exp < 100, el => el.child(div().absolute().top(-2).left(`${exp}%`).w(2).h(10).rounded(1).bg(t.foreground).opacity(0.7))))
+      .child(h_flex().gap(8).text_size(10.5).text_color(t.dim)
+        .child(div().child(u?.resetsAt ? `resets in ${left(u.resetsAt, u.countdown)}${u.clock ? ` · ${u.clock}` : ""}` : "no reset reported"))
+        .child(div().flex_1())
+        .when(hasPace, el => el.child(div().child(`steady use would be ${Math.round(exp)}%`))));
+  }
+
+  renderDetails() {
+    const t = theme(), d = store.data, list = d?.accounts || [];
+    const date = iso => { const x = new Date(iso); return Number.isNaN(+x) ? "" : x.toLocaleDateString([], { month: "short", day: "numeric" }); };
+    const card = acc => {
+      const u = acc.usage || {}, scoped = Array.isArray(u.scoped) ? u.scoped : [], busy = this.switching === acc.number;
+      const tag = (text, color) => div().px(6).rounded(4).text_size(10.5).font_semibold().bg((color || t.muted) + "26").text_color(color || t.muted).child(text);
+      const expires = acc.loginExpiresAt ? Date.parse(acc.loginExpiresAt) - Date.now() : NaN;
+      const age = Number(acc.usageAgeSeconds);
+      return v_flex().id(`card-${acc.number}`).p(14).gap(12).rounded(10).border(1).border_color(acc.active ? t.accent : t.border)
+        .bg(acc.active ? t.selected : t.surface)
+        .child(h_flex().gap(10).items_center()
+          .child(this.badge(acc, 26))
+          .child(v_flex().flex_1().min_w(0)
+            .child(div().text_size(13.5).font_semibold().truncate().child(nameOf(acc)))
+            .when(!!acc.alias && !!acc.email, el => el.child(div().text_size(11).text_color(t.dim).truncate().child(acc.email))))
+          .when(!!acc.plan?.label, el => el.child(tag(acc.plan.label, t.accent)))
+          .when(acc.plan?.expired === true || (acc.plan?.subscriptionStatus && acc.plan.subscriptionStatus !== "active"),
+            el => el.child(tag(acc.plan.expired ? "plan expired" : acc.plan.subscriptionStatus, RED)))
+          .when(acc.disabled === true, el => el.child(tag("disabled")))
+          .when((acc.usageStatus || "ok") !== "ok", el => el.child(tag(acc.usageStatus, RED)))
+          .child(acc.active ? div().px(10).text_size(11.5).font_semibold().text_color(t.accent).child("✓ active")
+            : this.switching ? div().px(10).text_size(11.5).text_color(t.dim).child(busy ? "Switching…" : "")
+            : h_flex().id(`sw-${acc.number}`).px(10).h(26).items_center().rounded(6).bg(t.solid).text_color(t.solid_foreground)
+              .text_size(11.5).font_semibold().hover(s => s.opacity(0.85))
+              .on_click((_e, cx) => this.switchTo(acc, cx)).child("Switch")))
+        .when(!u.fiveHour && !u.sevenDay && !scoped.length, el => el.child(div().text_size(11.5).text_color(t.dim).child("No usage reported yet.")))
+        .when(!!u.fiveHour, el => el.child(this.limit(`l5-${acc.number}`, "5-hour limit", u.fiveHour)))
+        .when(!!u.sevenDay, el => el.child(this.limit(`l7-${acc.number}`, "7-day limit", u.sevenDay)))
+        .children(scoped.map((sc, i) => this.limit(`ls-${acc.number}-${i}`, `${sc.name || "Model"} · 7-day`, sc)))
+        .child(h_flex().gap(12).pt(2).border_t(1).border_color(t.border).text_size(10.5).text_color(t.dim)
+          .when(Number.isFinite(expires), el => el.child(div().text_color(expires < 3 * 86400000 ? ORANGE : t.dim)
+            .child(expires <= 0 ? "sign-in expired" : `sign-in good until ${date(acc.loginExpiresAt)}`)))
+          .child(div().flex_1())
+          .when(Number.isFinite(age), el => el.child(div().child(`usage read ${age < 90 ? `${Math.round(age)}s` : left(new Date(Date.now() + age * 1000).toISOString())} ago`))));
+    };
+    return v_flex().size_full().bg(t.popover).text_color(t.foreground)
+      .child(h_flex().px(18).h(48).flex_none().gap(8).items_center().border_b(1).border_color(t.border)
+        .child(div().text_size(13.5).font_semibold().child("Claude accounts"))
+        .child(div().text_size(11.5).text_color(t.dim).child(list.length ? String(list.length) : ""))
+        .child(div().flex_1())
+        .child(div().id("d-refresh").w(28).h(26).flex().items_center().justify_center().rounded(6).text_size(15)
+          .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => this.load(cx))
+          .child(this.loading ? "…" : "↻"))
+        .child(div().id("d-close").w(28).h(26).flex().items_center().justify_center().rounded(6).text_size(14)
+          .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).on_click(() => closeOverlay(this.overlay))
+          .child("✕")))
+      .when(!!this.error, el => el.child(div().px(18).pt(10).text_size(11.5).text_color(t.blocked).child(this.error)))
+      .child(v_flex().id("d-list").flex_1().overflow_y_scrollbar().p(14).gap(10)
+        .children(list.length ? list.map(card) : [div().text_size(12).text_color(t.dim).child(this.loading ? "Loading…" : "No accounts. Run cswap add.")]))
+      .child(h_flex().px(18).h(34).flex_none().items_center().border_t(1).border_color(t.border).text_size(10.5).text_color(t.dim)
+        .child("The tick on each bar is where steady use would be by now; past it, you're using it faster than it lasts."));
+  }
+
   // ---- the picker (a popup copy with props.picker) ----
   switchTo(acc, cx) {
     if (this.switching || acc.active) return;
@@ -140,7 +227,7 @@ export default class Cswap extends View {
         await cswap(["switch", String(acc.number)], 60000);
         await refresh().catch(() => {});
         notify({ title: "Claude account switched", body: `Now using ${nameOf(acc)}`, level: "info", timeout: 4000 });
-        closeOverlay(this.overlay);
+        if (this.picker) closeOverlay(this.overlay);
       } catch (e) {
         this.error = String(e?.message || e);
       } finally {

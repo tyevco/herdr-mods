@@ -3,7 +3,7 @@
 // does it. Without props (mod.open, the palette, the sidebar's On ice button): the list of what's on ice, each
 // with Thaw, a look at its screens, and Delete. See store.js for what a record keeps.
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, Scrollbar } from "gpui-base";
 import { theme, props, closeOverlay, checking, notify, settings } from "herdr";
 import { capture, freeze, index, load, screen, remove, thaw } from "./store.js";
 
@@ -143,8 +143,11 @@ export default class Ice extends View {
             : v_flex().gap(12).child(this.tabsBlock(d.rec))
               .children(Object.entries(d.screens).filter(([, s]) => s.trim()).map(([f, s]) => v_flex().gap(4)
                 .child(div().text_size(10.5).font_semibold().text_color(t.dim).child(`LAST SCREEN · ${f.replace(/\.txt$/, "")}`))
-                .child(div().id(`scr-${e.id}-${f}`).max_h(220).overflow_y_scrollbar().mode("always").p(8).rounded(6).bg(t.background).border(1).border_color(t.border)
-                  .text_size(11).font_family(settings().font_family ?? "JetBrains Mono").text_color(t.muted).child(s)))))
+                // A plain scroll area with its own scrollbar laid over it, always shown (as herdr's own lists do it).
+                .child(div().relative().rounded(6).bg(t.background).border(1).border_color(t.border)
+                  .child(div().id(`scr-${e.id}-${f}`).max_h(220).overflow_y_scroll().py(8).pl(8).pr(16)
+                    .text_size(11).font_family(settings().font_family ?? "JetBrains Mono").text_color(t.muted).child(s))
+                  .child(Scrollbar.vertical(`scr-${e.id}-${f}`).mode("always").absolute().inset_0())))))
           .child(h_flex().gap(8).items_center()
             .child(div().flex_1().text_size(11).text_color(t.dim).child("Thaw reopens each tab in its folder and resumes its Claude sessions."))
             .child(this.confirmDelete === e.id

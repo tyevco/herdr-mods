@@ -143,8 +143,8 @@ export default class Ice extends View {
             : v_flex().gap(12).child(this.tabsBlock(d.rec))
               .children(Object.entries(d.screens).filter(([, s]) => s.trim()).map(([f, s]) => v_flex().gap(4)
                 .child(div().text_size(10.5).font_semibold().text_color(t.dim).child(`LAST SCREEN · ${f.replace(/\.txt$/, "")}`))
-                .child(div().id(`scr-${e.id}-${f}`).max_h(220).overflow_scrollbar().mode("always").p(8).rounded(6).bg(t.background).border(1).border_color(t.border)
-                  .text_size(11).font_family(settings().font_family ?? "JetBrains Mono").whitespace_nowrap().text_color(t.muted).child(s)))))
+                .child(div().id(`scr-${e.id}-${f}`).max_h(220).overflow_y_scrollbar().mode("always").p(8).rounded(6).bg(t.background).border(1).border_color(t.border)
+                  .text_size(11).font_family(settings().font_family ?? "JetBrains Mono").text_color(t.muted).child(s)))))
           .child(h_flex().gap(8).items_center()
             .child(div().flex_1().text_size(11).text_color(t.dim).child("Thaw reopens each tab in its folder and resumes its Claude sessions."))
             .child(this.confirmDelete === e.id

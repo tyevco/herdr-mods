@@ -9,7 +9,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions, home } from "herdr";
-import { FOLDED, REPRESENT, SPACE_PARENTS, TABS_OPEN, foldedSpace, nestSpace, representMap, representTab, spaceDescendants, spaceParents, tabsOpen, toggleFolded, toggleTabs } from "./nest.js";
+import { FOLDED, REPRESENT, SPACE_PARENTS, TABS_OPEN, foldedSpace, nestSpace, representMap, representTab, spaceDescendants, spaceParents, tabsOpen, tabsMode, tabsShown, splitPanesOn, toggleFolded, toggleTabs } from "./nest.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
@@ -483,7 +483,7 @@ export class SpaceList {
         if (r.kids > 0 && foldedSpace(r.w.id)) { hideBelow = r.depth; this.foldAt = els.length; }
         if (r.w.active) active = els.length;
         els.push(draw(r));
-        if (tabsOpen(r.w.id)) els.push(...this.tabRows(r, t, ps));
+        if (tabsShown(r.w)) els.push(...this.tabRows(r, t, ps));
       }
       return { els, active };
     };
@@ -640,7 +640,7 @@ export class SpaceList {
     const letters = lettersOn();
     const zone = this.pressed !== null && this.over?.id === w.id && this.pressed !== w.id ? this.over.zone : null;
     const folded = kids > 0 && foldedSpace(w.id);
-    const showTabs = tabsOpen(w.id);
+    const showTabs = tabsShown(w), tabsByClick = tabsMode() === "click";
     const tabCount = (w.tabs ?? []).length;
     const indent = tree ? 22 + Math.max(0, depth - 1) * 16 : depth * 16;
     const tip = rep ? `Shown from tab ${rep.named ? `“${rep.name}”` : rep.index}` : null;
@@ -708,7 +708,7 @@ export class SpaceList {
             .child(emoji ? div().text_size(13).child(emoji) : div().size(9).rounded(3).bg(fill))))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? t.foreground : t.muted).child(emoji && !tree ? name.slice(emoji.length).trimStart() : name))
           .child(g ? this.gitTail(g, tree, name, t) : div().flex_1())
-          .when(tabCount > 1 || showTabs, el => el.child(this.control(t, `space-tabs-${w.id}`, showTabs ? "Hide tabs" : "Show tabs",
+          .when(tabsByClick && (tabCount > 1 || showTabs), el => el.child(this.control(t, `space-tabs-${w.id}`, showTabs ? "Hide tabs" : "Show tabs",
             [svg("mods/workspace-chrome/layers.svg").size(11).flex_none(), div().child(String(tabCount))], () => toggleTabs(w.id))
             .when(showTabs, c => c.text_color(t.muted))))
           .when(kids > 0, el => el.child(this.control(t, `space-fold-${w.id}`, folded ? "Show nested spaces" : "Fold nested spaces",
@@ -734,7 +734,7 @@ export class SpaceList {
     for (const pane of ps) if (ids.has(pane.tab)) (byTab.get(pane.tab) ?? byTab.set(pane.tab, []).get(pane.tab)).push(pane);
     return tabs.flatMap(tab => {
       const split = byTab.get(tab.id) ?? [];
-      const paneRows = split.length > 1 ? split.map((pane, i) => this.paneRow(w, tab, pane, i === split.length - 1, indent, t)) : [];
+      const paneRows = split.length > 1 && splitPanesOn() ? split.map((pane, i) => this.paneRow(w, tab, pane, i === split.length - 1, indent, t)) : [];
       return [this.tabRow(w, tab, rep, leads, indent, t), ...paneRows];
     });
   }

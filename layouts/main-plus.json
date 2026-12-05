@@ -204,6 +204,77 @@
           "label": "Folded"
         }
       ]
+    },
+    "space_tabs": {
+      "kind": "choice",
+      "label": "Tabs in sidebar",
+      "description": "Whether a space lists its tabs under it. On click: the tab count on a space's row opens and closes its list.",
+      "default": "click",
+      "choices": [
+        {
+          "value": "click",
+          "label": "On click"
+        },
+        {
+          "value": "always",
+          "label": "Always"
+        },
+        {
+          "value": "off",
+          "label": "Off"
+        }
+      ]
+    },
+    "split_panes": {
+      "kind": "switch",
+      "label": "Split panes",
+      "description": "List a split tab's panes under it in the tab list.",
+      "default": true
+    },
+    "account_card": {
+      "kind": "choice",
+      "label": "Claude account card",
+      "description": "Which account the card under the agents list shows.",
+      "default": "session",
+      "choices": [
+        {
+          "value": "session",
+          "label": "Focused session"
+        },
+        {
+          "value": "local",
+          "label": "This computer"
+        },
+        {
+          "value": "off",
+          "label": "Hidden"
+        }
+      ],
+      "set": {
+        "off": {
+          "cswap": {
+            "hidden": true
+          }
+        }
+      }
+    },
+    "github_panel": {
+      "kind": "switch",
+      "label": "GitHub panel",
+      "description": "The GitHub pull requests and issues panel on the right.",
+      "default": true,
+      "set": {
+        "on": {
+          "github-panel": {
+            "hidden": false
+          }
+        },
+        "off": {
+          "github-panel": {
+            "hidden": true
+          }
+        }
+      }
     }
   },
   "type": "row",

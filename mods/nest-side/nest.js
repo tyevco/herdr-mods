@@ -11,7 +11,7 @@
 // when both are on the same machine (as any client on that machine names it), else
 // "=" + the address as this app names it. The created_ms makes a reused address miss.
 
-import { hc, setShared, shared, spaces } from "herdr";
+import { hc, setShared, shared, spaces, layoutOptions } from "herdr";
 
 export const SPACE_PARENTS = "nest.spaces";
 export const REPRESENT = "nest.represent";
@@ -35,6 +35,11 @@ function put(key, id, value) {
   setShared(key, next);
 }
 export const toggleTabs = id => put(TABS_OPEN, id, !tabsOpen(id));
+// The layout's "Tabs in sidebar" option: "click" (the tab count on a space's row opens its list), "always"
+// (every space with several tabs lists them) or "off". "Split panes" lists a split tab's panes under it.
+export const tabsMode = () => { const m = layoutOptions().space_tabs; return m === "always" || m === "off" ? m : "click"; };
+export const tabsShown = space => { const m = tabsMode(); return m === "always" ? (space.tabs ?? []).length > 1 : m === "click" && tabsOpen(space.id); };
+export const splitPanesOn = () => layoutOptions().split_panes !== false;
 export const toggleFolded = id => put(FOLDED, id, !foldedSpace(id));
 export const setFolded = (id, folded) => put(FOLDED, id, folded);
 export const setRepresent = (space, tab) => put(REPRESENT, space, tab);

@@ -8,7 +8,7 @@
 // pace, and the sessions on each.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, theme, checking, window, props, openOverlay, closeOverlay, shared, setShared, notify, machines, focused, agents, run } from "herdr";
+import { exec, theme, checking, window, props, openOverlay, closeOverlay, shared, setShared, notify, machines, focused, agents, run, layoutOptions } from "herdr";
 import { probe } from "./probe.js";
 
 const POLL = 60000;
@@ -63,6 +63,7 @@ async function switchOn(key, number) {
 
 // The focused terminal, when it's an agent: its address, its machine's key, and what the probe knows of it.
 function focusedSession() {
+  if (layoutOptions().account_card === "local") return null;  // the layout's option: always this computer
   const addr = focused()?.terminal;
   if (!addr || !agents().some(a => a.address === addr)) return null;
   const key = addr.includes("/") ? addr.split("/")[0] : "";

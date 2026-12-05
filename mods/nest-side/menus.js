@@ -1,7 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { agents, closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, terminals, window } from "herdr";
-import { agentDescendants, agentParents, labelValue, nestSpace, representTab, setRepresent, spaceDescendants, spaceParents, tabsOpen, toggleTabs, writeAgentParent } from "./nest.js";
+import { agentDescendants, agentParents, labelValue, nestSpace, representTab, setRepresent, spaceDescendants, spaceParents, writeAgentParent } from "./nest.js";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
 
 export function formatShortcut(keys, mac) {
@@ -139,8 +139,7 @@ export class SidebarMenu {
       ...(this.git ? [worktree("New worktree", "new"), worktree("Open worktree", "open")] : []),
       ...(this.git === "linked" ? [worktree("Remove worktree", "remove")] : []),
       { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
-      { label: tabsOpen(id) ? "Hide tabs" : "Show tabs", icon: "layers", separated: true, action: () => { toggleTabs(id); close(); } },
-      { label: "Represent with", icon: "pin", sub: () => [
+      { label: "Represent with", icon: "pin", separated: true, sub: () => [
         { label: "First tab (default)", checked: !rep, action: () => { setRepresent(id, null); close(); } },
         ...(space?.tabs ?? []).map(tab => ({ label: tabName(tab), checked: rep?.id === tab.id,
           action: () => { setRepresent(id, tab.id); close(); } })),

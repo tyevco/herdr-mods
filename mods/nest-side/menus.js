@@ -148,7 +148,9 @@ export class SidebarMenu {
         ? candidates.map(s => ({ label: s.name, checked: s.id === parent, action: () => { nestSpace(id, s.id); close(); } }))
         : [{ label: "No other space on this machine", disabled: true }] },
       ...(parent ? [{ label: "Unnest", icon: "chevron-left", action: () => { nestSpace(id, null); close(); } }] : []),
-      { ...command("Close", "x", "space.close"), separated: true },
+      { label: "Put on ice", icon: "archive", separated: true, action: () => { close();
+        openOverlay({ mod: "ice", kind: "dialog", width: 640, height: 520, props: { freeze: { space: id } } }); } },
+      command("Close", "x", "space.close"),
     ];
   }
 
@@ -217,6 +219,8 @@ export class SidebarMenu {
       ...(parent ? [{ label: "Unnest", icon: "chevron-left", action: () => write("") }] : []),
       { label: agent.pinned ? "Unpin" : "Pin to the top", icon: agent.pinned ? "pin-off" : "pin", separated: true,
         action: () => { close(); run("terminal.pin", { terminal: address, pinned: !agent.pinned }); } },
+      { label: "Put on ice", icon: "archive", action: () => { close();
+        openOverlay({ mod: "ice", kind: "dialog", width: 640, height: 520, props: { freeze: { agent: address } } }); } },
     ];
   }
 

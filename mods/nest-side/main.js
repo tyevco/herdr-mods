@@ -1,6 +1,6 @@
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, checking, keys, layout, openOverlay, props, run, spaces, theme, updates, window } from "herdr";
+import { agents, checking, keys, layout, openOverlay, props, run, shared, spaces, theme, updates, window } from "herdr";
 import { AgentList, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
@@ -102,6 +102,8 @@ export default class SheetSide extends View {
     const searchRow = mac && !narrow && !window()?.fullscreen;
     const allSpaces = spaces();
     const spaceRows = this.spaces.rows(t, narrow, allSpaces);
+    // Spaces and agents put on ice (the ice mod keeps them; shared "ice.index" lists them).
+    const iced = Array.isArray(shared("ice.index")) ? shared("ice.index").length : 0;
     const active = allSpaces.find(s => s.active)?.id;
     if (active !== this.revealed || this.spaces.activeAt !== this.revealedAt || this.narrow !== narrow) {
       this.revealed = active;
@@ -116,7 +118,14 @@ export default class SheetSide extends View {
       .when(searchRow, el => el.child(h_flex().flex_none().px(8).child(this.search(t, mac, width))))
       .child(this.heading(t, narrow ? "" : "Spaces").mt(1).mx(narrow ? 0 : 8)
         .when(narrow, el => el.justify_center().px(0))
-        .child(this.button(t, "sheet-new-space", "plus", "New space", () => run("space.new"))))
+        .child(h_flex().gap(2).items_center()
+          .when(!narrow && iced > 0, el => el.child(h_flex().id("sheet-ice").h(26).px(6).gap(4).flex_none().items_center().rounded(7)
+            .text_size(11).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
+            .tooltip(`On ice · ${iced}`)
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_click(() => run("mod.open", { name: "ice" }))
+            .child(icon("archive", 14)).child(div().child(String(iced)))))
+          .child(this.button(t, "sheet-new-space", "plus", "New space", () => run("space.new")))))
       .child(v_flex().id("sheet-spaces").flex_1().min_h(0).px(narrow ? 0 : 8)
         .overflow_y_scrollbar().mode("hover").track_scroll(this.scroll)
         .on_size_change((_size, cx) => {

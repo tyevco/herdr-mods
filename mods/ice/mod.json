@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "On ice",
+  "overlay": { "kind": "dialog", "width": 680, "height": 600 },
+  "palette": [
+    { "title": "On ice", "command": "mod.open", "args": { "name": "ice" }, "words": "shelve thaw frozen shelved spaces sessions" }
+  ]
+}

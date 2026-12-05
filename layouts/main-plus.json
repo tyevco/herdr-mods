@@ -216,7 +216,7 @@
           "id": "sidebar-top",
           "type": "block",
           "content": {
-            "mod": "sheet-side",
+            "mod": "nest-side",
             "props": {
               "part": "top"
             }
@@ -234,7 +234,7 @@
               "id": "spaces",
               "type": "block",
               "content": {
-                "mod": "sheet-side",
+                "mod": "nest-side",
                 "props": {
                   "part": "spaces"
                 }
@@ -248,7 +248,7 @@
               "id": "agents",
               "type": "block",
               "content": {
-                "mod": "sheet-side",
+                "mod": "nest-side",
                 "props": {
                   "part": "agents"
                 }
@@ -280,7 +280,7 @@
           "id": "sidebar-footer",
           "type": "block",
           "content": {
-            "mod": "sheet-side",
+            "mod": "nest-side",
             "props": {
               "part": "foot"
             }

@@ -718,7 +718,7 @@ export class SpaceList {
   }
 
   // A space's tabs, under its row: click to show one, right-click for its menu
-  // (represent the space, rename, settle).
+  // (represent the space, rename, settle). A tab split into several panes lists them under it.
   tabRows({ w, depth = 0, tree }, t, ps) {
     const rep = representTab(w);
     const tabs = w.tabs ?? [];
@@ -730,31 +730,67 @@ export class SpaceList {
       if (!lead || (!lead.program?.agent && pane.program?.agent)) leads.set(pane.tab, pane);
     }
     const indent = (tree ? 22 + Math.max(0, depth - 1) * 16 : depth * 16) + 24;
-    return tabs.map(tab => {
-      const sel = w.active && tab.active;
-      const lead = leads.get(tab.id);
-      const what = paneLabel(lead);
-      const label = tab.named ? tab.name : what;
-      const isRep = rep?.id === tab.id;
-      return h_flex().id(`space-tab-${tab.id}`).h(24).flex_none().pl(8 + indent).pr(8).gap(7).rounded(6).items_center()
-        .text_size(12).cursor_pointer()
-        .when(sel, el => el.bg(t.selected))
-        .when(!sel, el => el.hover(s => s.bg(t.hover)))
-        .tooltip([tab.named ? tab.name : `Tab ${tab.index}`, what, tab.panes > 1 ? `${tab.panes} panes` : null, tab.settled ? "settled" : null,
-          isRep ? "represents the space" : null].filter(Boolean).join(" · "))
-        .on_click(() => {
-          if (!w.active) run("space.select", { id: w.id });
-          run("tab.select", { id: tab.id });
-        })
-        .on_mouse_down("right", () => openOverlay({ mod: "nest-side", kind: "popup", width: 240, height: 200,
-          props: { menu: "tab", space: w.id, tab: tab.id } }))
-        .child(tabMark(t, tab.status))
-        .when(!tab.named || !label, el => el.child(div().flex_none().text_color(t.dim).child(String(tab.index))))
-        .when(Boolean(label), el => el.child(div().flex_1().min_w(0).truncate()
-          .text_color(sel ? t.foreground : tab.settled ? t.dim : t.muted).child(label)))
-        .when(!label, el => el.child(div().flex_1()))
-        .when(isRep, el => el.child(svg("mods/workspace-chrome/pin.svg").size(11).flex_none().text_color(t.dim)));
+    const byTab = new Map();
+    for (const pane of ps) if (ids.has(pane.tab)) (byTab.get(pane.tab) ?? byTab.set(pane.tab, []).get(pane.tab)).push(pane);
+    return tabs.flatMap(tab => {
+      const split = byTab.get(tab.id) ?? [];
+      const paneRows = split.length > 1 ? split.map((pane, i) => this.paneRow(w, tab, pane, i === split.length - 1, indent, t)) : [];
+      return [this.tabRow(w, tab, rep, leads, indent, t), ...paneRows];
     });
+  }
+
+  tabRow(w, tab, rep, leads, indent, t) {
+    const sel = w.active && tab.active;
+    const lead = leads.get(tab.id);
+    const what = paneLabel(lead);
+    const label = tab.named ? tab.name : what;
+    const isRep = rep?.id === tab.id;
+    return h_flex().id(`space-tab-${tab.id}`).h(24).flex_none().pl(8 + indent).pr(8).gap(7).rounded(6).items_center()
+      .text_size(12).cursor_pointer()
+      .when(sel, el => el.bg(t.selected))
+      .when(!sel, el => el.hover(s => s.bg(t.hover)))
+      .tooltip([tab.named ? tab.name : `Tab ${tab.index}`, what, tab.panes > 1 ? `${tab.panes} panes` : null, tab.settled ? "settled" : null,
+        isRep ? "represents the space" : null].filter(Boolean).join(" · "))
+      .on_click(() => {
+        if (!w.active) run("space.select", { id: w.id });
+        run("tab.select", { id: tab.id });
+      })
+      .on_mouse_down("right", () => openOverlay({ mod: "nest-side", kind: "popup", width: 240, height: 200,
+        props: { menu: "tab", space: w.id, tab: tab.id } }))
+      .child(tabMark(t, tab.status))
+      .when(!tab.named || !label, el => el.child(div().flex_none().text_color(t.dim).child(String(tab.index))))
+      .when(Boolean(label), el => el.child(div().flex_1().min_w(0).truncate()
+        .text_color(sel ? t.foreground : tab.settled ? t.dim : t.muted).child(label)))
+      .when(!label, el => el.child(div().flex_1()))
+      .when(isRep, el => el.child(svg("mods/workspace-chrome/pin.svg").size(11).flex_none().text_color(t.dim)));
+  }
+
+  // One pane of a split tab, under the tab's row: its state, what runs there and its folder.
+  // Click to focus it; right-click for its menu (focus, zoom, rename, close).
+  paneRow(w, tab, pane, last, indent, t) {
+    const sel = w.active && tab.active && pane.focused;
+    // A shell that sets no title of its own reports its terminal's address as one: no help to anyone.
+    const bare = pane.terminal ? pane.terminal.split("/").pop() : null;
+    const addressOnly = bare && (pane.title === pane.terminal || pane.title === bare || (pane.title ?? "").endsWith(`/${bare}`));
+    const label = paneLabel(addressOnly ? { ...pane, title: "" } : pane) || pane.mod || "pane";
+    const folder = pane.cwd ? leaf(pane.cwd) : "";
+    return h_flex().id(`space-pane-${pane.pane}`).h(22).flex_none().pl(8 + indent + 6).pr(8).gap(6).rounded(6).items_center()
+      .text_size(11.5).cursor_pointer()
+      .when(sel, el => el.bg(t.selected))
+      .when(!sel, el => el.hover(s => s.bg(t.hover)))
+      .tooltip([label, pane.cwd, pane.branch, pane.zoomed ? "zoomed" : null].filter(Boolean).join(" · "))
+      .on_click(() => {
+        if (!w.active) run("space.select", { id: w.id });
+        if (!tab.active) run("tab.select", { id: tab.id });
+        run("pane.focus", { pane: pane.pane });
+      })
+      .on_mouse_down("right", () => openOverlay({ mod: "nest-side", kind: "popup", width: 220, height: 170,
+        props: { menu: "pane", space: w.id, tab: tab.id, pane: pane.pane } }))
+      .child(div().w(10).flex_none().text_color(t.dim).child(last ? "└" : "├"))
+      .child(tabMark(t, pane.status))
+      .child(div().flex_1().min_w(0).truncate().text_color(sel ? t.foreground : t.muted).child(label))
+      .when(Boolean(folder) && folder !== label, el => el.child(div().flex_none().max_w(96).truncate().text_size(10.5).text_color(t.dim).child(folder)))
+      .when(pane.zoomed, el => el.child(div().flex_none().text_size(10).text_color(t.dim).child("zoomed")));
   }
 
   compact(r, t, fill) {

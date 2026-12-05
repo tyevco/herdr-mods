@@ -63,7 +63,7 @@ export class SidebarMenu {
     this.focus = cx.focus_handle();
     this.focus.focus();
     this.open = options.open ?? null; // the submenu shown (its label)
-    if (options.menu === "agent" || options.menu === "tab") return;
+    if (options.menu === "agent" || options.menu === "tab" || options.menu === "pane") return;
     if (options.menu !== "space") {
       this.scroll = ScrollHandle.new();
       cx.spawn(async cx => {
@@ -173,6 +173,26 @@ export class SidebarMenu {
     ];
   }
 
+  // A pane row's menu (a pane of a split tab): focus it, zoom it, rename it, close it.
+  paneItems() {
+    const { space: id, tab: tabId, pane: paneId } = this.options;
+    const close = () => closeOverlay(props().overlay);
+    const pane = panes().find(p => p.pane === paneId);
+    if (!pane) return [{ label: "This pane is gone", icon: "x", action: close }];
+    const focus = () => {
+      const space = spaces().find(s => s.id === id);
+      if (space && !space.active) run("space.select", { id });
+      if (!space?.tabs?.find(x => x.id === tabId)?.active) run("tab.select", { id: tabId });
+      run("pane.focus", { pane: paneId });
+    };
+    return [
+      { label: "Focus", icon: "terminal", action: () => { close(); focus(); } },
+      { label: pane.zoomed ? "Unzoom" : "Zoom", icon: "layers", action: () => { close(); focus(); run("pane.zoom", { pane: paneId }); } },
+      { label: "Rename", icon: "square-pen", action: () => { close(); run("pane.rename", { pane: paneId }); } },
+      { label: "Close pane", icon: "x", separated: true, action: () => { close(); run("pane.close", { pane: paneId }); } },
+    ];
+  }
+
   // An agent row's menu: nest it under another agent, unnest it, pin it.
   agentItems() {
     const address = this.options.agent;
@@ -209,7 +229,7 @@ export class SidebarMenu {
 
   render(t) {
     const kind = this.options.menu;
-    const menu = kind === "space" ? this.spaceItems() : kind === "tab" ? this.tabItems() : kind === "agent" ? this.agentItems() : this.machines();
+    const menu = kind === "space" ? this.spaceItems() : kind === "tab" ? this.tabItems() : kind === "agent" ? this.agentItems() : kind === "pane" ? this.paneItems() : this.machines();
     const selected = shared("space.colors")?.[this.options.space] ?? DEFAULT_COLOR;
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
       .when(Boolean(this.scroll) && menu.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))

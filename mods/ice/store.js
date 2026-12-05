@@ -8,7 +8,7 @@
 // A record lives on the machine the space ran on, in ~/.herdr-ice/<id>/ (record.json and screen-<n>.txt), so any
 // herdr window that can reach that machine lists it. The screens are captured there by that machine's own hc.
 // Shared "ice.index" caches the last look at every machine, for the sidebar's On ice button and the list.
-import { spaces, panes, agents, terminalRows, shared, setShared, run, exec, appHome, window, machines } from "herdr";
+import { spaces, panes, agents, terminals, terminalRows, hc, shared, setShared, run, exec, appHome, window, machines } from "herdr";
 import * as fs from "fs/promises";
 import { claudeSessions } from "./sessions.js";
 
@@ -123,10 +123,21 @@ async function migrateLocal() {
   }
 }
 
-const summary = (key, r) => {
-  const sessions = (r.tabs || []).flatMap(t => t.panes.filter(p => p.claude).map(p => p.claude.name || "Claude"));
-  return { id: r.id, at: r.at, machine: key, kind: r.kind, name: r.kind === "agent" ? (sessions[0] || r.space?.name) : r.space?.name,
-    space: r.space?.name, tabs: (r.tabs || []).length, panes: (r.tabs || []).reduce((n, t) => n + t.panes.length, 0), sessions };
+// A record's spaces, tabs and panes, also for a record from before nesting was kept (one space, its tabs).
+export function normalize(r) {
+  if (!r) return r;
+  if (!Array.isArray(r.spaces)) r.spaces = r.space ? [{ space: { ...r.space, key: r.space.id, parentKey: null }, tabs: r.tabs || [] }] : [];
+  for (const s of r.spaces) for (const t of s.tabs) for (const p of t.panes) if (!p.key) p.key = p.terminal || p.pane;
+  r.helpers = r.helpers || [];
+  return r;
+}
+const allPanes = r => r.spaces.flatMap(s => s.tabs.flatMap(t => t.panes));
+const summary = (key, raw) => {
+  const r = normalize(raw), panes = allPanes(r), root = r.spaces[0]?.space;
+  const sessions = [...panes, ...r.helpers].filter(p => p.claude).map(p => p.claude.name || "Claude");
+  return { id: r.id, at: r.at, machine: key, kind: r.kind, name: r.kind === "agent" ? (panes[0]?.claude?.name || root?.name) : root?.name,
+    space: root?.name, spaces: r.spaces.length, tabs: r.spaces.reduce((n, s) => n + s.tabs.length, 0), panes: panes.length,
+    helpers: r.helpers.length, sessions };
 };
 // Looks at every machine's ~/.herdr-ice. A machine that can't be reached keeps its last known records.
 export async function scan() {
@@ -142,46 +153,112 @@ export async function scan() {
 }
 
 // What would go on ice, before anything is closed: the dialog shows it, then freeze() saves and closes it.
-export async function capture(target) {
-  const sp = spaces();
-  const space = target.space ? sp.find(s => s.id === target.space)
-    : sp.find(s => s.id === agents().find(a => a.address === target.agent)?.space);
-  if (!space) throw new Error("That space is gone.");
-  const machine = space.machine ?? null;
-  const sessions = await claudeSessions(machine).catch(() => new Map());
-  const all = panes(), list = agents();
-  const tabIds = target.agent ? [list.find(a => a.address === target.agent)?.tab] : (space.tabs ?? []).map(t => t.id);
-  const tabs = [];
-  for (const tab of (space.tabs ?? []).filter(t => tabIds.includes(t.id))) {
-    const mine = all.filter(p => p.tab === tab.id && (!target.agent || p.terminal === target.agent));
-    const ps = [];
-    for (const p of mine) {
-      const s = p.terminal ? sessions.get(p.terminal) : null;
-      ps.push({
-        pane: p.pane, address: p.terminal, terminal: bare(p.terminal), mod: p.mod || null, name: p.name || null, title: p.title || "",
-        cwd: p.cwd || s?.cwd || null, branch: p.branch || null, program: p.program?.name || null, programKey: p.program?.key || null,
-        agent: Boolean(p.program?.agent || list.some(a => a.address === p.terminal)), app: p.app || null, status: p.status || null,
-        claude: s?.sessionId ? { sessionId: s.sessionId, name: s.name, pinned: s.pinned, account: s.pinned ? s.account : null, configDir: s.configDir || null } : null,
-      });
-    }
-    tabs.push({ id: tab.id, name: tab.named ? tab.name : null, index: tab.index, panes: ps });
+//
+// A space takes the spaces nested under it (nesting stays within a machine). An agent takes the agents nested
+// under it on its machine, wherever their tabs are. Either way, the helpers (sub-agents with no pane of their own)
+// of everything taken come along. Each pane and helper keeps a key (its terminal's id there) and the key it's
+// nested under, so thaw can nest the new ones the same way.
+const NEST_LABEL = "nest.parent";
+const machineOfAddr = a => (String(a).includes("/") ? String(a).slice(0, String(a).lastIndexOf("/")) : "");
+// Child address -> parent address, from the sidebar's nest.parent labels (same machine: a bare id; "=" an address).
+function agentNesting(all) {
+  const live = new Set(all.filter(k => k.state === "live").map(k => k.address)), out = new Map();
+  for (const k of all) {
+    const v = k.labels?.[NEST_LABEL];
+    if (typeof v !== "string" || !v || !live.has(k.address)) continue;
+    const at = v.lastIndexOf("@"), who = at > 0 ? v.slice(0, at) : v;
+    const m = machineOfAddr(k.address);
+    const parent = who.startsWith("=") ? who.slice(1) : (m ? `${m}/${who}` : who);
+    if (live.has(parent) && parent !== k.address) out.set(k.address, parent);
   }
-  const parents = shared("nest.spaces") || {};
-  return {
-    kind: target.agent ? "agent" : "space", machine,
-    platform: sessions.platform || (!machine && window()?.platform === "windows" ? "windows" : "unix"),
-    space: { id: bare(space.id), name: space.name, named: Boolean(space.named), folder: space.folder || null,
-      color: (shared("space.colors") || {})[space.id] || null, parent: bare(parents[space.id]) },
-    tabs,
-  };
+  return out;
 }
+const below = (root, parentOf) => {
+  const out = new Set([root]);
+  for (let grew = true; grew;) { grew = false; for (const [c, p] of parentOf) if (out.has(p) && !out.has(c)) { out.add(c); grew = true; } }
+  return out;
+};
 
-// Saves the record and each terminal's screen on the space's machine, then closes what it covers.
-export async function freeze(rec, cx) {
+export async function capture(target) {
+  const sp = spaces(), all = terminals(), list = agents(), ps = panes();
+  const rootAgent = target.agent || null;
+  const rootSpace = target.space ? sp.find(s => s.id === target.space) : sp.find(s => s.id === list.find(a => a.address === rootAgent)?.space);
+  if (!rootSpace) throw new Error("That space is gone.");
+  const machine = rootSpace.machine ?? null, key = machine || "";
+  const sessions = await claudeSessions(machine).catch(() => new Map());
+  const nestedAgents = agentNesting(all);
+
+  // Which terminals go: a space's whole tree of spaces, or an agent and the agents nested under it (same machine).
+  let spaceIds, takeTerminal;
+  if (!rootAgent) {
+    const parents = new Map(Object.entries(shared("nest.spaces") || {}).filter(([c, p]) => {
+      const cs = sp.find(s => s.id === c), pp = sp.find(s => s.id === p);
+      return cs && pp && (cs.machine ?? null) === (pp.machine ?? null);
+    }));
+    // The root, then outward: parents always before their children, so thaw can nest each one as it comes back.
+    spaceIds = [rootSpace.id];
+    for (let i = 0; i < spaceIds.length; i++) for (const [c, p] of parents) if (p === spaceIds[i] && !spaceIds.includes(c)) spaceIds.push(c);
+    takeTerminal = () => true;
+  } else {
+    const sameMachine = new Map([...nestedAgents].filter(([c]) => machineOfAddr(c) === machineOfAddr(rootAgent)));
+    const taken = below(rootAgent, sameMachine);
+    spaceIds = [...new Set(list.filter(a => taken.has(a.address)).map(a => a.space))];
+    spaceIds.sort((x, y) => (x === rootSpace.id ? -1 : y === rootSpace.id ? 1 : 0));
+    takeTerminal = addr => taken.has(addr);
+  }
+  const spaceParents = shared("nest.spaces") || {};
+  const out = [], takenAddrs = new Set();
+  for (const sid of spaceIds) {
+    const space = sp.find(s => s.id === sid);
+    if (!space) continue;
+    const tabs = [];
+    for (const tab of space.tabs ?? []) {
+      const mine = ps.filter(p => p.tab === tab.id && (rootAgent ? p.terminal && takeTerminal(p.terminal) : true));
+      if (!mine.length) continue;
+      tabs.push({ id: tab.id, name: tab.named ? tab.name : null, index: tab.index, panes: mine.map(p => {
+        const s = p.terminal ? sessions.get(p.terminal) : null;
+        if (p.terminal) takenAddrs.add(p.terminal);
+        return {
+          key: bare(p.terminal) || p.pane, pane: p.pane, address: p.terminal, terminal: bare(p.terminal), mod: p.mod || null, name: p.name || null,
+          title: p.title || "", cwd: p.cwd || s?.cwd || null, branch: p.branch || null, program: p.program?.name || null,
+          programKey: p.program?.key || null, agent: Boolean(p.program?.agent || list.some(a => a.address === p.terminal)),
+          app: p.app || null, status: p.status || null, nestUnderAddr: p.terminal ? nestedAgents.get(p.terminal) || null : null,
+          claude: claudeOf(s),
+        };
+      }) });
+    }
+    if (!tabs.length) continue;
+    const parent = spaceParents[sid];
+    out.push({ space: { key: bare(sid), id: bare(sid), name: space.name, named: Boolean(space.named), folder: space.folder || null,
+      color: (shared("space.colors") || {})[sid] || null, parentKey: bare(parent) }, tabs });
+  }
+  // Helpers: terminals started by a taken one (core's parent), with no pane, and theirs in turn.
+  const paneTerms = new Set(ps.map(p => p.terminal).filter(Boolean)), helpers = [];
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const k of all) {
+      if (k.state !== "live" || !k.parent || takenAddrs.has(k.address) || paneTerms.has(k.address) || !takenAddrs.has(k.parent)) continue;
+      const s = sessions.get(k.address);
+      helpers.push({ key: bare(k.address), address: k.address, terminal: bare(k.address), helperOf: bare(k.parent), cwd: k.cwd || s?.cwd || null,
+        program: k.program?.name || null, title: k.title || "", agent: true, claude: claudeOf(s) });
+      takenAddrs.add(k.address); grew = true;
+    }
+  }
+  // Agent nesting inside the record, by key; nesting under something that isn't going is left out.
+  for (const s of out) {
+    for (const t of s.tabs) for (const p of t.panes) { p.nestUnder = p.nestUnderAddr && takenAddrs.has(p.nestUnderAddr) ? bare(p.nestUnderAddr) : null; delete p.nestUnderAddr; }
+  }
+  return { kind: rootAgent ? "agent" : "space", machine, root: bare(rootAgent || rootSpace.id),
+    platform: sessions.platform || (!machine && window()?.platform === "windows" ? "windows" : "unix"), spaces: out, helpers };
+}
+const claudeOf = s => (s?.sessionId ? { sessionId: s.sessionId, name: s.name, pinned: s.pinned, account: s.pinned ? s.account : null, configDir: s.configDir || null } : null);
+
+// Saves the record and each terminal's screen on the space's machine, then stops what it covers.
+export async function freeze(rec) {
   const key = rec.machine || "", id = `${stamp()}-${Math.random().toString(36).slice(2, 6)}`;
   let n = 0;
   const screens = [];
-  for (const tab of rec.tabs) for (const p of tab.panes) if (p.terminal) { p.screen = `screen-${++n}.txt`; screens.push({ file: p.screen, terminal: p.terminal }); }
+  for (const p of [...allPanes(rec), ...rec.helpers]) if (p.terminal) { p.screen = `screen-${++n}.txt`; screens.push({ file: p.screen, terminal: p.terminal }); }
   const full = { id, at: new Date().toISOString(), ...rec };
   delete full.machine;  // where it is is where it's kept
   await writeOn(key, id, JSON.stringify(full, null, 2), screens);
@@ -189,18 +266,18 @@ export async function freeze(rec, cx) {
   // Stop it: end each terminal first (that stops its agent, and herdr closes a pane whose program ended, then a tab
   // and a space left empty), so closing what's left has no running agent to ask about. Closing a space straight
   // away asks for confirmation when it has agents on another machine, even with confirmed.
-  for (const t of rec.tabs) for (const p of t.panes) {
+  for (const p of [...rec.helpers, ...allPanes(rec)]) {
     if (p.address) run("terminal.kill", { terminal: p.address });
     else if (p.pane) run("pane.close", { pane: p.pane });  // a mod pane: nothing to stop
   }
-  if (rec.kind === "space") run("space.close", { id: here(key, rec.space.id), confirmed: true });
+  if (rec.kind === "space") for (const s of [...rec.spaces].reverse()) run("space.close", { id: here(key, s.space.id), confirmed: true });
   return id;
 }
 
 export async function load(key, id) {
   safeId(id);
   const out = await shellOn(key, `cat "$HOME/.herdr-ice/${id}/record.json"`, `Get-Content -Raw -Encoding UTF8 (Join-Path $HOME '.herdr-ice/${id}/record.json')`);
-  return JSON.parse(out);
+  return normalize(JSON.parse(out));
 }
 export async function screen(key, id, file) {
   safeId(id);
@@ -240,33 +317,52 @@ async function app(command, args) {
   return out;
 }
 
-// Brings a record back: the space (or, for one agent, a tab in its old space when that's still there), each tab,
-// each pane in its folder, Claude sessions resumed. Then the record is deleted.
+// Brings a record back on its machine: each space (for an agent's record, its old space when that's still there),
+// parents first; each tab and pane in its folder, Claude sessions resumed; each helper as a resumed session in its
+// own tab beside its parent; then the nesting: spaces under their parents, agents and helpers under theirs (the
+// sidebar's nest.parent label on the new terminal). Then the record is deleted.
 export async function thaw(key, id) {
   const rec = await load(key, id);
-  const tabs = rec.tabs.filter(t => t.panes.some(p => p.terminal));
-  if (!tabs.length) throw new Error("Nothing in this record to bring back.");
-  const machine = key;
-  const existing = rec.kind === "agent" ? spaces().find(s => s.id === here(key, rec.space.id)) : null;
-  let spaceId = existing?.id ?? null;
-  for (const [i, tab] of tabs.entries()) {
-    const [first, ...rest] = tab.panes.filter(p => p.terminal);
-    const platform = rec.platform || await platformOf(key);
-    const common = { folder: first.cwd || undefined, argv: argvFor(first, platform) || undefined, focus: true };
-    if (!spaceId) {
-      const made = await app("space.new", { ...common, name: rec.space.named ? rec.space.name : undefined, machine, tab: tab.name || undefined });
-      spaceId = made.space;
-    } else {
-      await app("tab.new", { ...common, space: spaceId, name: tab.name || undefined });
+  if (!allPanes(rec).some(p => p.terminal) && !rec.helpers.length) throw new Error("Nothing in this record to bring back.");
+  const platform = rec.platform || await platformOf(key);
+  const made = new Map(), spaceOf = new Map(), newSpace = new Map();  // key -> new address; key -> its new space; space key -> new id
+  for (const s of rec.spaces) {
+    let sid = rec.kind === "agent" ? spaces().find(x => x.id === here(key, s.space.id))?.id ?? null : null;
+    for (const tab of s.tabs) {
+      const [first, ...rest] = tab.panes.filter(p => p.terminal);
+      if (!first) continue;
+      const common = { folder: first.cwd || undefined, argv: argvFor(first, platform) || undefined, focus: true };
+      const r = !sid
+        ? await app("space.new", { ...common, name: s.space.named || rec.kind === "agent" ? s.space.name : undefined, machine: key, tab: tab.name || undefined })
+        : await app("tab.new", { ...common, space: sid, name: tab.name || undefined });
+      sid = sid || r.space;
+      made.set(first.key, r.terminal); spaceOf.set(first.key, sid);
+      // The tab's other panes, split beside the first (the split directions weren't kept).
+      for (const p of rest) {
+        const o = await app("terminal.open", { folder: p.cwd || undefined, argv: argvFor(p, platform) || undefined, place: "right" });
+        if (o?.terminal) { made.set(p.key, o.terminal); spaceOf.set(p.key, sid); }
+      }
     }
-    // The tab's other panes, split beside the first (the split directions weren't kept).
-    for (const p of rest) await app("terminal.open", { folder: p.cwd || undefined, argv: argvFor(p, platform) || undefined, place: "right" });
-    if (i === 0 && rec.kind === "space") {
-      if (rec.space.color) setShared("space.colors", { ...(shared("space.colors") || {}), [spaceId]: rec.space.color });
-      const parent = here(key, bare(rec.space.parent));
-      if (parent && spaces().some(s => s.id === parent)) setShared("nest.spaces", { ...(shared("nest.spaces") || {}), [spaceId]: parent });
-    }
+    if (!sid) continue;
+    newSpace.set(s.space.key, sid);
+    if (s.space.color) setShared("space.colors", { ...(shared("space.colors") || {}), [sid]: s.space.color });
+    // Under its parent: the one thawed with it, else the old one if it's still here.
+    const parent = newSpace.get(s.space.parentKey) || (s.space.parentKey && spaces().some(x => x.id === here(key, s.space.parentKey)) ? here(key, s.space.parentKey) : null);
+    if (parent && parent !== sid) setShared("nest.spaces", { ...(shared("nest.spaces") || {}), [sid]: parent });
+  }
+  // Helpers come back as resumed sessions, each in a tab of its parent's space.
+  for (const h of rec.helpers) {
+    const sid = spaceOf.get(h.helperOf) || [...newSpace.values()][0] || spaces().find(x => x.id === here(key, rec.spaces[0]?.space.id))?.id;
+    if (!sid || !h.claude) continue;
+    const r = await app("tab.new", { space: sid, folder: h.cwd || undefined, argv: argvFor(h, platform) || undefined, name: "helper", focus: false });
+    made.set(h.key, r.terminal); spaceOf.set(h.key, sid);
+  }
+  // Agents and helpers under their parents, as the sidebar nests them: the label on the child names the parent.
+  const nestings = [...allPanes(rec).filter(p => p.nestUnder).map(p => [p.key, p.nestUnder]), ...rec.helpers.map(h => [h.key, h.helperOf])];
+  for (const [child, parent] of nestings) {
+    const c = made.get(child), p = made.get(parent);
+    if (c && p) await hc(["label", c, `${NEST_LABEL}=${machineOfAddr(c) === machineOfAddr(p) ? bare(p) : `=${p}`}`]).catch(() => {});
   }
   await remove(key, id);
-  return spaceId;
+  return newSpace.values().next().value || null;
 }

@@ -5,7 +5,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
 import { theme, props, closeOverlay, checking, notify, settings } from "herdr";
-import { capture, freeze, index, load, screen, remove, thaw, scan, scanErrors } from "./store.js";
+import { capture, freeze, index, load, screen, remove, thaw, scan, scanErrors, normalize } from "./store.js";
 
 const ago = iso => {
   const m = Math.max(0, (Date.now() - Date.parse(iso)) / 60000);
@@ -51,23 +51,33 @@ export default class Ice extends View {
       .child(div().id("x").w(28).h(26).flex().items_center().justify_center().rounded(6).text_size(14).text_color(t.muted)
         .hover(s => s.bg(t.hover).text_color(t.foreground)).on_click(() => closeOverlay(this.overlay)).child("✕"));
   }
-  // One pane of a record: what runs there, its folder, and whether it comes back resumed.
-  paneLine(p, i) {
+  // One pane of a record: what runs there, its folder, and whether it comes back resumed. Nested ones are indented.
+  paneLine(p, i, depth = 0, helper = false) {
     const t = theme();
     const what = p.claude ? (p.claude.name || "Claude session") : p.mod ? `${p.mod} (mod pane)` : p.agent ? (p.app || p.program || "agent") : (p.program || "shell");
-    const back = p.claude ? (p.claude.pinned ? `resumes · account ${p.claude.account}` : "resumes")
+    const back = helper ? (p.claude ? "resumes as a tab, nested" : "no session found: not restored")
+      : p.claude ? (p.claude.pinned ? `resumes · account ${p.claude.account}` : "resumes")
       : p.mod ? "not restored" : p.agent ? "no session found: opens a shell" : "opens a shell";
-    return h_flex().id(`pl-${i}`).gap(8).items_center().text_size(12)
+    return h_flex().id(`pl-${i}`).gap(8).items_center().text_size(12).pl(depth * 16)
+      .when(depth > 0, el => el.child(div().flex_none().text_color(t.dim).child(helper ? "↳ helper" : "↳")))
       .child(div().w(8).h(8).flex_none().rounded(4).bg(p.claude ? t.done : p.agent ? t.blocked : t.dim))
       .child(div().flex_1().min_w(0).truncate().child(what))
       .child(div().flex_none().max_w(160).truncate().text_size(11).text_color(t.dim).child(`${leaf(p.cwd)}${p.branch ? ` · ${p.branch}` : ""}`))
       .child(div().flex_none().w(150).text_right().text_size(11).text_color(p.claude ? t.done : t.dim).child(back));
   }
-  tabsBlock(rec) {
-    const t = theme();
-    return v_flex().gap(10).children(rec.tabs.map((tab, i) => v_flex().gap(5)
-      .child(div().text_size(11).font_semibold().text_color(t.dim).child(`TAB ${tab.index ?? i + 1}${tab.name ? ` · ${tab.name}` : ""}`))
-      .children(tab.panes.map((p, j) => this.paneLine(p, `${i}-${j}`)))));
+  // A record's spaces (nested ones indented under their parent), their tabs and panes, and the helpers.
+  tabsBlock(raw) {
+    const t = theme(), rec = normalize(raw), many = rec.spaces.length > 1;
+    const depthOf = s => { let d = 0; for (let p = s.space.parentKey; p && d < 10; d++) p = rec.spaces.find(o => o.space.key === p)?.space.parentKey; return d; };
+    const nestDepth = p => { let d = 0; const all = rec.spaces.flatMap(s => s.tabs.flatMap(tb => tb.panes)); for (let u = p.nestUnder; u && d < 10; d++) u = all.find(o => o.key === u)?.nestUnder; return d; };
+    return v_flex().gap(14).children(rec.spaces.map((s, si) => v_flex().gap(8).pl(many ? depthOf(s) * 16 : 0)
+      .when(many, el => el.child(div().text_size(12).font_semibold().child(`${depthOf(s) ? "↳ " : ""}${s.space.name}`)))
+      .children(s.tabs.map((tab, i) => v_flex().gap(5)
+        .child(div().text_size(11).font_semibold().text_color(t.dim).child(`TAB ${tab.index ?? i + 1}${tab.name ? ` · ${tab.name}` : ""}`))
+        .children(tab.panes.map((p, j) => this.paneLine(p, `${si}-${i}-${j}`, nestDepth(p))))))))
+      .when(rec.helpers.length > 0, el => el.child(v_flex().gap(5)
+        .child(div().text_size(11).font_semibold().text_color(t.dim).child(`HELPERS · ${rec.helpers.length}`))
+        .children(rec.helpers.map((h, i) => this.paneLine(h, `h-${i}`, 1, true)))));
   }
 
   render(cx) {
@@ -81,25 +91,30 @@ export default class Ice extends View {
     cx.spawn(async cx => {
       try {
         await freeze(this.rec, cx);
-        notify({ title: `On ice: ${this.rec.kind === "agent" ? "an agent from " : ""}${this.rec.space.name}`, body: "Open On ice to bring it back.", level: "info", timeout: 5000 });
+        notify({ title: `On ice: ${this.rec.kind === "agent" ? "an agent from " : ""}${this.rec.spaces[0]?.space.name || ""}`, body: "Open On ice to bring it back.", level: "info", timeout: 5000 });
         closeOverlay(this.overlay);
       } catch (e) { this.error = String(e?.message || e); this.busy = false; cx.notify(); }
     });
   }
   renderFreeze() {
     const t = theme(), rec = this.rec;
-    const unknown = rec ? rec.tabs.flatMap(tb => tb.panes).filter(p => p.agent && !p.claude).length : 0;
+    const unknown = rec ? rec.spaces.flatMap(s => s.tabs.flatMap(tb => tb.panes)).filter(p => p.agent && !p.claude).length : 0;
+    const root = rec?.spaces[0]?.space, nestedSpaces = rec ? rec.spaces.length - 1 : 0;
+    const nestedAgents = rec ? rec.spaces.flatMap(s => s.tabs.flatMap(tb => tb.panes)).filter(p => p.nestUnder).length : 0;
+    const also = rec ? [nestedSpaces ? `${nestedSpaces} nested space${nestedSpaces > 1 ? "s" : ""}` : null,
+      nestedAgents ? `${nestedAgents} nested agent${nestedAgents > 1 ? "s" : ""}` : null,
+      rec.helpers.length ? `${rec.helpers.length} helper${rec.helpers.length > 1 ? "s" : ""}` : null].filter(Boolean) : [];
     const body = !rec ? div().text_size(12.5).text_color(this.error ? t.blocked : t.dim).child(this.error || "Looking at what's running…")
       : v_flex().gap(14)
         .child(div().text_size(12.5).text_color(t.muted).child(rec.kind === "space"
-          ? `Saves where everything in ${rec.space.name}${rec.machine ? ` (on ${rec.machine})` : ""} is, its screens and history, and each Claude session to resume, on ${rec.machine || "this computer"} (in ~/.herdr-ice). Then the space closes and its agents stop.`
-          : `Saves where this agent is, its screen and history, and its Claude session to resume, on ${rec.machine || "this computer"} (in ~/.herdr-ice). Then its pane closes and the agent stops.`))
+          ? `Saves where everything in ${root.name}${also.length ? `, with its ${also.join(", ")},` : ""} is, its screens and history, and each Claude session to resume, on ${rec.machine || "this computer"} (in ~/.herdr-ice). Then it all closes and its agents stop. Thaw brings it back nested as it was.`
+          : `Saves where this agent${also.length ? `, with its ${also.join(", ")},` : ""} is, its screens and history, and each Claude session to resume, on ${rec.machine || "this computer"} (in ~/.herdr-ice). Then its panes close and the agents stop. Thaw brings them back nested as they were.`))
         .child(this.tabsBlock(rec))
         .when(unknown > 0, el => el.child(div().text_size(11.5).text_color(t.blocked)
           .child(`${unknown} agent${unknown > 1 ? "s" : ""} without a Claude session record: ${unknown > 1 ? "they" : "it"} won't resume, but the screen is kept.`)))
         .when(!!this.error, el => el.child(div().text_size(12).text_color(t.blocked).child(this.error)));
     return v_flex().size_full().bg(t.popover).text_color(t.foreground)
-      .child(this.header("Put on ice?", rec ? `${rec.space.name}${rec.machine ? ` · ${rec.machine}` : ""}` : ""))
+      .child(this.header("Put on ice?", rec ? `${root.name}${rec.machine ? ` · ${rec.machine}` : ""}` : ""))
       .child(v_flex().id("fz-body").flex_1().overflow_y_scrollbar().px(18).py(14).child(body))
       .child(h_flex().px(18).h(56).flex_none().gap(8).items_center().border_t(1).border_color(t.border)
         .child(div().flex_1())
@@ -114,7 +129,7 @@ export default class Ice extends View {
     if (this.open && !this.details[id]) cx.spawn(async cx => {
       try {
         const rec = await load(e.machine, id), screens = {};
-        for (const tab of rec.tabs) for (const p of tab.panes) if (p.screen) screens[p.screen] = (await screen(e.machine, id, p.screen)).split(/\r?\n/).slice(-60).join("\n");
+        for (const p of [...rec.spaces.flatMap(s => s.tabs.flatMap(tb => tb.panes)), ...rec.helpers]) if (p.screen) screens[p.screen] = (await screen(e.machine, id, p.screen)).split(/\r?\n/).slice(-60).join("\n");
         this.details[id] = { rec, screens };
       } catch (err) { this.details[id] = { error: String(err?.message || err) }; }
       cx.notify();
@@ -141,7 +156,8 @@ export default class Ice extends View {
               .child(div().text_size(13).font_semibold().truncate().child(e.name))
               .when(e.kind === "agent", el => el.child(div().px(5).rounded(4).text_size(10).bg(t.raised).text_color(t.muted).child(`agent · ${e.space}`))))
             .child(div().text_size(11).text_color(t.dim).truncate().child([e.machine || "This computer", ago(e.at),
-              e.kind === "space" ? `${e.tabs} tab${e.tabs === 1 ? "" : "s"}` : null, `${e.panes} pane${e.panes === 1 ? "" : "s"}`,
+              (e.spaces || 1) > 1 ? `${e.spaces} spaces` : null, e.kind === "space" ? `${e.tabs} tab${e.tabs === 1 ? "" : "s"}` : null, `${e.panes} pane${e.panes === 1 ? "" : "s"}`,
+              e.helpers ? `${e.helpers} helper${e.helpers === 1 ? "" : "s"}` : null,
               e.sessions?.length ? `${e.sessions.length} Claude session${e.sessions.length === 1 ? "" : "s"}` : null].filter(Boolean).join(" · "))))
           .child(this.btn(`thaw-${e.id}`, this.thawing === e.id ? "Thawing…" : "Thaw", cx => this.doThaw(e, cx), "primary")))
         .when(open, el => el.child(v_flex().px(14).pb(14).pt(4).gap(12).border_t(1).border_color(t.border)

@@ -327,6 +327,7 @@ export async function thaw(key, id) {
   if (!allPanes(rec).some(p => p.terminal) && !rec.helpers.length) throw new Error("Nothing in this record to bring back.");
   const platform = rec.platform || await platformOf(key);
   const made = new Map(), spaceOf = new Map(), newSpace = new Map();  // key -> new address; key -> its new space; space key -> new id
+  const nestedHere = [];  // [child, parent] space nesting made here, also kept in the machine's ~/.herdr-nest.json
   for (const s of rec.spaces) {
     let sid = rec.kind === "agent" ? spaces().find(x => x.id === here(key, s.space.id))?.id ?? null : null;
     for (const tab of s.tabs) {
@@ -349,7 +350,7 @@ export async function thaw(key, id) {
     if (s.space.color) setShared("space.colors", { ...(shared("space.colors") || {}), [sid]: s.space.color });
     // Under its parent: the one thawed with it, else the old one if it's still here.
     const parent = newSpace.get(s.space.parentKey) || (s.space.parentKey && spaces().some(x => x.id === here(key, s.space.parentKey)) ? here(key, s.space.parentKey) : null);
-    if (parent && parent !== sid) setShared("nest.spaces", { ...(shared("nest.spaces") || {}), [sid]: parent });
+    if (parent && parent !== sid) { setShared("nest.spaces", { ...(shared("nest.spaces") || {}), [sid]: parent }); nestedHere.push([sid, parent]); }
   }
   // Helpers come back as resumed sessions, each in a tab of its parent's space.
   for (const h of rec.helpers) {
@@ -364,6 +365,21 @@ export async function thaw(key, id) {
     const c = made.get(child), p = made.get(parent);
     if (c && p) await hc(["label", c, `${NEST_LABEL}=${machineOfAddr(c) === machineOfAddr(p) ? bare(p) : `=${p}`}`]).catch(() => {});
   }
+  if (nestedHere.length) await addNestOn(key, nestedHere).catch(() => {});
   await remove(key, id);
   return newSpace.values().next().value || null;
+}
+
+// Adds space nesting to the machine's own copy (~/.herdr-nest.json, its own ids), which the nest-side sidebar keeps
+// for every herdr window; this window's shared state alone would be replaced the next time the sidebar reads it in.
+async function addNestOn(key, pairs) {
+  let file = { spaces: {}, represent: {} };
+  try {
+    const t = (await shellOn(key, `cat "$HOME/.herdr-nest.json" 2>/dev/null; true`,
+      `$f = Join-Path $HOME '.herdr-nest.json'; if (Test-Path $f) { Get-Content -Raw -Encoding UTF8 $f }`)).trim();
+    if (t) file = { spaces: {}, represent: {}, ...JSON.parse(t) };
+  } catch {}
+  for (const [c, p] of pairs) file.spaces[bare(c)] = bare(p);
+  const json = JSON.stringify(file);
+  await shellOn(key, `printf '%s' ${q(json)} > "$HOME/.herdr-nest.json"`, `[IO.File]::WriteAllText((Join-Path $HOME '.herdr-nest.json'), ${qps(json)})`);
 }

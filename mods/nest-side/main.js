@@ -1,6 +1,7 @@
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, checking, keys, layout, openOverlay, props, run, shared, spaces, theme, updates, window } from "herdr";
+import { agents, checking, keys, layout, machines, openOverlay, props, run, shared, spaces, theme, updates, window } from "herdr";
+import { loadCores, pullNest } from "./nest.js";
 import { AgentList, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
@@ -15,6 +16,18 @@ export default class SheetSide extends View {
     if (this.part === "spaces") {
       this.spaces = new SpaceList(cx, persist);
       this.scroll = ScrollHandle.new();
+      // The nesting each machine keeps (~/.herdr-nest.json): read in now and every minute, so changes made in
+      // another herdr window show here. The core ids name machines in cross-machine agent labels.
+      if (persist) {
+        const sync = cx => cx.spawn(async cx => {
+          await loadCores();
+          const ks = ["", ...machines().filter(m => m.name && m.layout === "ready").map(m => m.name)];
+          await Promise.all(ks.map(k => pullNest(k)));
+          cx.notify();
+        });
+        sync(cx);
+        cx.timer.every(60000, cx => { if (window()?.visible !== false) sync(cx); });
+      }
     } else if (this.part === "agents") {
       this.agents = new AgentList(cx, persist);
     }

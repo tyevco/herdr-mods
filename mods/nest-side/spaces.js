@@ -9,7 +9,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions, home } from "herdr";
-import { FOLDED, REPRESENT, SPACE_PARENTS, TABS_OPEN, foldedSpace, nestSpace, representMap, representTab, spaceDescendants, spaceParents, tabsOpen, tabsMode, tabsShown, splitPanesOn, toggleFolded, toggleTabs } from "./nest.js";
+import { FOLDED, REPRESENT, SPACE_PARENTS, TABS_OPEN, pushAll, keyOfId, foldedSpace, nestSpace, representMap, representTab, spaceDescendants, spaceParents, tabsOpen, tabsMode, tabsShown, splitPanesOn, toggleFolded, toggleTabs } from "./nest.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
@@ -827,7 +827,11 @@ export class SpaceList {
       if (!value || typeof value !== "object") continue;
       const next = Object.fromEntries(Object.entries(value).filter(([id, v]) => ids.has(id)
         && (key !== SPACE_PARENTS || ids.has(v)) && (key !== REPRESENT || tabs.get(id)?.has(v))));
-      if (Object.keys(next).length !== Object.keys(value).length) setShared(key, next);
+      if (Object.keys(next).length !== Object.keys(value).length) {
+        setShared(key, next);
+        // Nesting and representing tabs are kept on each machine too: the ones that changed follow.
+        if (key === SPACE_PARENTS || key === REPRESENT) pushAll(Object.keys(value).filter(id => !(id in next)).map(keyOfId));
+      }
     }
   }
 

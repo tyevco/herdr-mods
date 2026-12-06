@@ -219,6 +219,8 @@ export class SidebarMenu {
       ...(parent ? [{ label: "Unnest", icon: "chevron-left", action: () => write("") }] : []),
       { label: agent.pinned ? "Unpin" : "Pin to the top", icon: agent.pinned ? "pin-off" : "pin", separated: true,
         action: () => { close(); run("terminal.pin", { terminal: address, pinned: !agent.pinned }); } },
+      { label: "Fork…", icon: "git-branch", separated: true, action: () => { close();
+        openOverlay({ mod: "ice", kind: "dialog", width: 560, height: 560, props: { fork: { agent: address } } }); } },
       { label: "Put on ice", icon: "archive", action: () => { close();
         openOverlay({ mod: "ice", kind: "dialog", width: 640, height: 520, props: { freeze: { agent: address } } }); } },
     ];

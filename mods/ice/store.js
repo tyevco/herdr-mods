@@ -29,7 +29,7 @@ export const machineKeys = () => ["", ...machines().filter(m => m.name && m.layo
 
 // A machine's shell: sh on macOS and Linux, PowerShell on Windows (this computer's platform, else asked once).
 const platforms = {};
-async function platformOf(key) {
+export async function platformOf(key) {
   if (!key) return window()?.platform === "windows" ? "windows" : "unix";
   if (!platforms[key]) {
     const r = await exec("sh", ["-c", "echo unix"], { on: key, timeout: 20000 }).catch(() => null);
@@ -37,15 +37,15 @@ async function platformOf(key) {
   }
   return platforms[key];
 }
-async function shellOn(key, sh, ps, timeout = 60000) {
+export async function shellOn(key, sh, ps, timeout = 60000) {
   const r = (await platformOf(key)) === "windows"
     ? await exec("powershell", ["-NoProfile", "-Command", `${PS_UTF8} ${ps}`], { on: key || null, timeout })
     : await exec("sh", ["-c", `${SH_PATH}; ${sh}`], { on: key || null, timeout });
   if (r.code !== 0) throw new Error((r.stderr || r.stdout || `exit ${r.code}`).trim().split("\n").pop());
   return r.stdout || "";
 }
-const q = s => `'${String(s).replace(/'/g, "'\\''")}'`;
-const qps = s => `'${String(s).replace(/'/g, "''")}'`;
+export const q = s => `'${String(s).replace(/'/g, "'\\''")}'`;
+export const qps = s => `'${String(s).replace(/'/g, "''")}'`;
 
 // Writes record.json and each terminal's screen into ~/.herdr-ice/<id>/ on that machine.
 // Another machine: its own shell writes them, with its own hc reading the screens there (they never cross the network).
@@ -294,21 +294,22 @@ export async function remove(key, id) {
 // A session pinned with `cswap run <n>` resumes in the same cswap profile: claude with CLAUDE_CONFIG_DIR set to it,
 // which is what cswap run does underneath (older cswaps can't pass --resume through `cswap run`). A record without
 // the profile's folder finds it by its account number. The id and number are checked before they reach a shell.
-export function argvFor(p, platform = "unix") {
+// `flags`: more fixed flags (like --fork-session); `task`: a first message, handed to claude as its prompt.
+export function argvFor(p, platform = "unix", flags = [], task = null) {
   const id = p.claude?.sessionId;
-  if (!id || !/^[\w-]+$/.test(id)) return null;
-  if (!p.claude.pinned) return ["claude", "--resume", id];
-  const n = Number(p.claude.account), dir = p.claude.configDir;
+  if (!id || !/^[\w-]+$/.test(id) || flags.some(f => !/^--[\w-]+$/.test(f))) return null;
+  if (!p.claude.pinned) return ["claude", "--resume", id, ...flags, ...(task ? [task] : [])];
+  const n = Number(p.claude.account), dir = p.claude.configDir, more = flags.map(f => ` ${f}`).join("");
   if (platform === "windows") {
     const find = dir ? qps(dir.replace(/\//g, "\\")) : `(Get-ChildItem (Join-Path $HOME '.claude-swap-backup/sessions') -Directory -Filter '${n}-*')[0].FullName`;
-    return ["powershell", "-NoProfile", "-Command", `$env:CLAUDE_CONFIG_DIR = ${find}; claude --resume ${id}`];
+    return ["powershell", "-NoProfile", "-Command", `$env:CLAUDE_CONFIG_DIR = ${find}; claude --resume ${id}${more}${task ? ` ${qps(task)}` : ""}`];
   }
   const find = dir ? q(dir) : `"$(ls -d "$HOME"/.claude-swap-backup/sessions/${n}-* | head -n 1)"`;
-  return ["sh", "-c", `CLAUDE_CONFIG_DIR=${find} exec claude --resume ${id}`];
+  return ["sh", "-c", `CLAUDE_CONFIG_DIR=${find} exec claude --resume ${id}${more}${task ? ` ${q(task)}` : ""}`];
 }
 
 // herdr-app's own command line answers with what a command made ({space, tab, pane, terminal}); run() doesn't.
-async function app(command, args) {
+export async function app(command, args) {
   const clean = Object.fromEntries(Object.entries(args).filter(([, v]) => v !== null && v !== undefined));
   const r = await exec("herdr-app", ["do", command, JSON.stringify(clean)], { timeout: 30000 });
   let out = null;

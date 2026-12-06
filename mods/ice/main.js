@@ -2,10 +2,13 @@
 // props.freeze = { space } | { agent }: the "Put on ice?" dialog. It shows what will be stored and closed, then
 // does it. Without props (mod.open, the palette, the sidebar's On ice button): the list of what's on ice, each
 // with Thaw, a look at its screens, and Delete. See store.js for what a record keeps.
+// props.fork = { agent }: the "Fork" dialog (see fork.js): a new session from the agent's conversation so far, in a
+// new worktree or beside it, nested under it.
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { theme, props, closeOverlay, checking, notify, settings } from "herdr";
 import { capture, freeze, index, load, screen, remove, thaw, scan, scanErrors, normalize } from "./store.js";
+import { forkInfo, defaultBranch, fork } from "./fork.js";
 
 const ago = iso => {
   const m = Math.max(0, (Date.now() - Date.parse(iso)) / 60000);
@@ -17,6 +20,7 @@ export default class Ice extends View {
   init(_props, cx) {
     const p = props() || {};
     this.overlay = p.overlay;
+    if (p.fork) { this.forkInit(p.fork, cx); return; }
     if (p.freeze) {
       this.target = p.freeze;
       if (checking()) return;
@@ -81,7 +85,76 @@ export default class Ice extends View {
   }
 
   render(cx) {
+    if (this.forkTarget) return this.renderFork();
     return this.target ? this.renderFreeze() : this.renderList();
+  }
+
+  // ---- "Fork" ----
+  forkInit(target, cx) {
+    this.forkTarget = target.agent;
+    this.forkWhere = "worktree"; this.forkNest = true;
+    this.branchInput = InputState.new({ placeholder: "fork/branch-name" });
+    this.taskBox = TextareaState.new({ placeholder: "What should the fork work on? (optional: its first message)", rows: 5 });
+    if (checking()) return;
+    cx.spawn(async cx => {
+      try {
+        this.info = await forkInfo(this.forkTarget);
+        this.branchInput.set_value(defaultBranch(this.info));
+        if (!this.info.top) this.forkWhere = "tab";
+      } catch (e) { this.error = String(e?.message || e); }
+      cx.notify();
+    });
+  }
+  doFork(cx) {
+    if (this.busy || !this.info) return;
+    this.busy = true; this.error = null; cx.notify();
+    cx.spawn(async cx => {
+      try {
+        const r = await fork(this.info, { where: this.forkWhere, branch: this.branchInput.value().trim(), task: this.taskBox.value().trim(), nest: this.forkNest });
+        notify({ title: `Forked ${this.info.name || "the session"}`, body: this.forkWhere === "worktree" ? `In a worktree: ${r.folder}` : "In a new tab beside it", level: "info", timeout: 5000 });
+        closeOverlay(this.overlay);
+      } catch (e) { this.error = String(e?.message || e); this.busy = false; cx.notify(); }
+    });
+  }
+  renderFork() {
+    const t = theme(), info = this.info;
+    const label = text => div().pt(14).pb(6).text_size(11).font_semibold().text_color(t.dim).child(text);
+    const choice = (id, value, title, sub, enabled) => {
+      const on = this.forkWhere === value;
+      return v_flex().id(id).flex_1().p(10).gap(3).rounded(8).border(1).border_color(on ? t.accent : t.border)
+        .when(on, el => el.bg(t.selected)).when(!enabled, el => el.opacity(0.5))
+        .when(enabled, el => el.hover(s => s.bg(t.hover)).on_click((_e, cx) => { this.forkWhere = value; cx.notify(); }))
+        .child(div().text_size(12.5).font_semibold().child(title))
+        .child(div().text_size(11).text_color(t.dim).child(sub));
+    };
+    const body = !info ? div().text_size(12.5).text_color(this.error ? t.blocked : t.dim).child(this.error || "Finding its Claude session…")
+      : v_flex()
+        .child(div().text_size(12.5).text_color(t.muted).child("Starts a new Claude session that already has this conversation (claude --resume --fork-session). The original keeps its own thread and isn't touched."))
+        .child(label("WHERE"))
+        .child(h_flex().gap(8)
+          .child(choice("fk-wt", "worktree", "New worktree", info.top ? `Its own branch and folder, from ${info.branch || "HEAD"}, as a new space` : "Not a git repo", Boolean(info.top)))
+          .child(choice("fk-tab", "tab", "Same folder", "A new tab beside it, sharing its files", true)))
+        .when(this.forkWhere === "worktree", el => el.child(label("BRANCH"))
+          .child(h_flex().h(30).px(8).rounded(6).border(1).border_color(t.input).bg(t.background).items_center()
+            .child(Input.new(this.branchInput).flex_1().h_full().text_size(12).text_color(t.foreground)))
+          .child(div().pt(5).text_size(11).text_color(t.dim).child("Committed work comes along; uncommitted changes stay with the original.")))
+        .child(label("TASK"))
+        .child(div().p(8).rounded(7).border(1).border_color(t.input).bg(t.background)
+          .child(Textarea.new(this.taskBox).w_full().text_size(12.5).text_color(t.foreground)))
+        .child(h_flex().id("fk-nest").pt(12).gap(8).items_center()
+          .on_click((_e, cx) => { this.forkNest = !this.forkNest; cx.notify(); })
+          .child(div().w(14).h(14).flex_none().rounded(3).border(1).border_color(this.forkNest ? t.accent : t.input)
+            .when(this.forkNest, el => el.bg(t.accent)).flex().items_center().justify_center()
+            .text_size(10).text_color(t.accent_foreground).child(this.forkNest ? "✓" : ""))
+          .child(div().text_size(12).child("Nest the fork under this agent in the sidebar")))
+        .when(!!this.error, el => el.child(div().pt(10).text_size(12).text_color(t.blocked).child(this.error)));
+    return v_flex().size_full().bg(t.popover).text_color(t.foreground)
+      .child(this.header("Fork", info ? `${info.name || ""}${info.key ? ` · ${info.key}` : ""}` : ""))
+      .child(v_flex().id("fk-body").flex_1().overflow_y_scrollbar().px(18).py(14).child(body))
+      .child(h_flex().px(18).h(56).flex_none().gap(8).items_center().border_t(1).border_color(t.border)
+        .child(div().flex_1())
+        .child(this.btn("fk-cancel", "Cancel", () => closeOverlay(this.overlay)))
+        .when(!!info, el => el.child(this.btn("fk-go", this.busy ? "Forking…" : "⑂ Fork", cx => this.doFork(cx), "primary"))));
   }
 
   // ---- "Put on ice?" ----

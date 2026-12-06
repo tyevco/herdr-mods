@@ -1,16 +1,21 @@
-// GitHub side panel: open PRs and issues in watched repos (or involving you), PR details, send a PR or issue to an agent.
-// Adapted from the GitHub tab of dfunq/herdr-mods' work mod. Its layout block must have the id "github-panel":
-// the strip's button folds the panel to the strip and back with layout.resize.
-import { View, div, svg } from "gpui-kit";
+// The work side panel: GitHub (open PRs and issues in watched repos or involving you, PR details) and Jira (through
+// Atlassian's twg CLI, see jira-panel.js), each a button on the strip; send any of them to an agent.
+// GitHub adapted from the GitHub tab of dfunq/herdr-mods' work mod. Its layout block must have the id "github-panel":
+// the strip's buttons fold the panel to the strip and back with layout.resize, and it's hidden when both tools are off
+// (Settings: Integrations; the palette's "GitHub & Jira settings" opens them then).
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView, TextareaState, Textarea } from "gpui-base";
 import { theme, run, checking, nextCommand, props, openOverlay, closeOverlay, hc, notify, shared, setShared } from "herdr";
 import {
   GH_ICON, GREEN, RED, GREY, YELLOW, openUrl, shown, ago, avatar, chip, prState, openState, checks, issueState,
   prLine, issueLine, LIST_FIELDS, gql, searchIssues, searchPRs, repoRoot, localRepos, watched, tabOrder, liveAgents,
 } from "./gh.js";
+import { installJira, JIRA_ICON } from "./jira-panel.js";
 
 const STRIP = 48, BLOCK = "github-panel";
 const VIEWS = ["mine", "watched"], KINDS = ["pr", "issue"];
+// Which tools are on (shared "integrations": {github, jira}); both until turned off in Settings.
+const enabled = name => ((shared("integrations") || {})[name] ?? true) !== false;
 
 export default class GitHub extends View {
   init(_props, cx) {
@@ -18,6 +23,10 @@ export default class GitHub extends View {
     if (p?.pr) { this.prRef = p.pr; this.overlay = p.overlay; if (!checking()) this.loadPR(cx); return; }
     if (p?.settings) { this.settingsMode = true; this.overlay = p.overlay; this.settingsInit(cx); return; }
     if (p?.send) { this.sendInit(p, cx); return; }
+    // Opened from the palette (mod.open: an overlay with no other props): the settings.
+    if (p?.overlay) { this.settingsMode = true; this.overlay = p.overlay; this.settingsInit(cx); return; }
+    this.enabledTool = enabled;
+    try { this.tool = localStorage.getItem("github.tool") || "github"; } catch { this.tool = "github"; }
 
     this.view = tabOrder("gh.tabs.order", VIEWS)[0]; this.kind = tabOrder("gh.kinds.order", KINDS)[0];
     this.issues = []; this.prs = []; this.error = null; this.loading = false; this.query = "";
@@ -28,7 +37,9 @@ export default class GitHub extends View {
       if (!v && this.query) { this.query = ""; this.load(cx); }
       cx.notify();
     });
+    this.jiraInit(cx);
     if (checking()) return;
+    if (!enabled("github") && !enabled("jira")) run("layout.hide", { id: BLOCK });
     cx.spawn(async cx => { this.candidates = await localRepos(); this.load(cx); });
     cx.spawn(async cx => { for (;;) { const c = await nextCommand(); if (c === "toggle") this.toggle(); else if (c === "refresh") this.load(cx); else if (c === "settings") this.openSettings(); cx.notify(); } });
     // Polls only while the window shows; a tick soon after it comes back catches up.
@@ -64,6 +75,7 @@ export default class GitHub extends View {
   }
 
   load(cx) {
+    if (!enabled("github")) return;
     // Only the newest request may fill the list: an older, slower answer is for a tab or search already left.
     const seq = this.seq = (this.seq || 0) + 1, issues = this.kind === "issue";
     this.loadedAt = Date.now();
@@ -272,21 +284,34 @@ export default class GitHub extends View {
       .child(div().flex_1().id("gh-list").overflow_y_scrollbar().child(this.body()));
   }
 
-  // The strip at the panel's right edge: GitHub opens or folds the panel; refresh; settings.
+  // The tool showing: GitHub or Jira, whichever is on (GitHub when both are).
+  shownTool() { return this.tool === "jira" && enabled("jira") ? "jira" : enabled("github") ? "github" : "jira"; }
+  setTool(tool) {
+    this.tool = tool;
+    try { localStorage.setItem("github.tool", tool); } catch {}
+    if (this.collapsed()) this.toggle();
+  }
+
+  // The strip at the panel's right edge: a button per tool (the open one folds the panel); refresh; settings.
   strip() {
-    const t = theme(), open = !this.collapsed();
-    const count = this.kind === "issue" ? this.issues.length : this.prs.length, items = this.kind === "issue" ? this.issues : this.prs;
-    const bad = !!this.error && this.error !== "no-repos";
-    return v_flex().w(STRIP).flex_none().h_full().items_center().pt(8).gap(6).bg(t.chrome).border_l(1).border_color(t.border)
-      .child(v_flex().id("tb-github").w(36).py(6).gap(3).items_center().rounded(8)
-        .when(open, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
-        .on_click((_e, cx) => { this.toggle(); cx.notify(); })
-        .child(svg(GH_ICON).w(18).h(18).text_color(t.foreground))
+    const t = theme(), open = !this.collapsed(), tool = this.shownTool();
+    const btn = (id, name, glyph, count, bad, loading) => {
+      const active = open && tool === name;
+      return v_flex().id(id).w(36).py(6).gap(3).items_center().rounded(8)
+        .when(active, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
+        .on_click((_e, cx) => { if (active) this.toggle(); else this.setTool(name); cx.notify(); })
+        .child(glyph)
         .child(div().min_w(22).px(4).rounded(5).bg(t.raised).flex().justify_center().text_size(10.5).font_semibold()
-          .text_color(bad ? t.blocked : open ? t.foreground : t.muted)
-          .child(this.loading ? "…" : bad ? "!" : `${count}${(this.total || 0) > items.length ? "+" : ""}`)))
+          .text_color(bad ? t.blocked : active ? t.foreground : t.muted).child(loading ? "…" : bad ? "!" : count));
+    };
+    const items = this.kind === "issue" ? this.issues : this.prs;
+    return v_flex().w(STRIP).flex_none().h_full().items_center().pt(8).gap(6).bg(t.chrome).border_l(1).border_color(t.border)
+      .when(enabled("github"), el => el.child(btn("tb-github", "github", svg(GH_ICON).w(18).h(18).text_color(t.foreground),
+        `${items.length}${(this.total || 0) > items.length ? "+" : ""}`, !!this.error && this.error !== "no-repos", this.loading)))
+      .when(enabled("jira"), el => el.child(btn("tb-jira", "jira", image(JIRA_ICON).w(18).h(18),
+        this.jReason ? "set up" : `${this.jIssues.length}${this.jMore ? "+" : ""}`, !!this.jError && !this.jReason, this.jLoading)))
       .child(div().flex_1())
-      .child(this.icon("tb-refresh", "↻", cx => this.load(cx), { size: 16 }))
+      .child(this.icon("tb-refresh", "↻", cx => { this.load(cx); this.jiraLoad(cx); }, { size: 16 }))
       .child(div().pb(8).child(this.icon("tb-settings", "⚙", () => this.openSettings(), { size: 16 })));
   }
 
@@ -298,7 +323,7 @@ export default class GitHub extends View {
     return h_flex().id("root").size_full().bg(t.chrome).text_color(t.foreground)
       .on_mouse_up("left", (_e, cx) => { if (this.tabDrag) { this.tabDrag = null; cx.notify(); } })
       .on_size_change((size, cx) => { this.size = size; cx.notify(); })
-      .when(!this.collapsed(), el => el.child(this.panel()))
+      .when(!this.collapsed(), el => el.child(this.shownTool() === "jira" ? this.jiraPanel() : this.panel()))
       .child(this.strip());
   }
 
@@ -450,7 +475,7 @@ export default class GitHub extends View {
         .child(this.icon("x-close", "✕", () => closeOverlay(this.overlay), { size: 14 })))
       .child(v_flex().id("x-body").flex_1().overflow_y_scrollbar().px(18).pb(14)
         .child(h_flex().mt(14).p(10).gap(8).items_center().rounded(8).bg(t.surface).border(1).border_color(t.border)
-          .child(svg(GH_ICON).w(16).h(16).flex_none().text_color(t.foreground))
+          .child(i.jira ? image(JIRA_ICON).w(16).h(16).flex_none() : svg(GH_ICON).w(16).h(16).flex_none().text_color(t.foreground))
           .child(div().text_size(12.5).font_semibold().text_color(t.accent).child(i.key))
           .child(div().flex_1().text_size(12.5).truncate().child(i.summary || "")))
         .child(label("AGENT"))
@@ -459,7 +484,8 @@ export default class GitHub extends View {
         .child(label("PROMPT"))
         .child(div().p(8).rounded(7).border(1).border_color(t.input).bg(t.background)
           .child(Textarea.new(this.prompt).w_full().text_size(12.5).text_color(t.foreground)))
-        .child(div().pt(8).text_size(11).text_color(t.dim).child("The agent gets the repo, number, author, title, state and link, then your prompt."))
+        .child(div().pt(8).text_size(11).text_color(t.dim).child(i.jira ? "The agent gets the ticket key, type, status, priority, summary and link, then your prompt."
+          : "The agent gets the repo, number, author, title, state and link, then your prompt."))
         .when(!!this.sendError, el => el.child(div().pt(8).text_size(12).text_color(t.blocked).child(this.sendError))))
       .child(h_flex().px(18).h(56).flex_none().gap(8).items_center().border_t(1).border_color(t.border)
         .child(div().flex_1())
@@ -467,8 +493,14 @@ export default class GitHub extends View {
         .child(this.action("x-send", this.sending ? "Sending…" : "➤ Send", cx => this.doSend(cx), true)));
   }
 
-  // ---- settings dialog (an overlay copy with props.settings): repos folder and watched repos ----
+  // ---- settings dialog (an overlay copy with props.settings, or opened from the palette): which tools are on,
+  // Jira's twg profile and Sprint projects, the repos folder and watched repos ----
   settingsInit(cx) {
+    this.intOn = { github: enabled("github"), jira: enabled("jira") };
+    this.profileInput = InputState.new({ placeholder: "empty: twg's default login" });
+    this.profileInput.set_value(String(shared("jira.twgProfile") || ""));
+    this.keysInput = InputState.new({ placeholder: "ABC, XYZ (empty: every project)" });
+    this.keysInput.set_value((Array.isArray(shared("jira.keys")) ? shared("jira.keys") : []).join(", "));
     this.watchSel = new Set(watched() || []);
     this.watchSet = !!watched();
     this.rootInput = InputState.new({ placeholder: "folder your repos are cloned in" });
@@ -511,7 +543,25 @@ export default class GitHub extends View {
         .child(div().flex_1().text_size(12.5).child(repo.split("/")[1]))
         .child(div().text_size(11).text_color(t.dim).child(repo.split("/")[0]));
     };
+    const toggle = (id, on, flip) => div().id(id).w(36).h(20).flex_none().rounded(10).p(2)
+      .bg(on ? t.accent : t.input).on_click((_e, cx) => { flip(); cx.notify(); })
+      .child(div().w(16).h(16).rounded(8).bg("#ffffff").when(on, el => el.ml(16)));
+    const integration = (k, name, glyph, about) => h_flex().px(10).py(10).gap(10).items_center().rounded(8).border(1).border_color(t.border).mb(8)
+      .child(glyph).child(v_flex().flex_1().gap(2).child(div().text_size(12.5).font_semibold().child(name)).child(div().text_size(11).text_color(t.dim).child(about)))
+      .child(toggle(`tg-${k}`, this.intOn[k], () => { this.intOn[k] = !this.intOn[k]; }));
+    const field = input => h_flex().h(30).px(8).mb(14).rounded(6).border(1).border_color(t.input).bg(t.background).items_center()
+      .child(Input.new(input).flex_1().h_full().text_size(12).text_color(t.foreground));
     const body = v_flex()
+      .child(heading("INTEGRATIONS"))
+      .child(note("A tool that's off leaves the strip and stops refreshing. With both off, the panel hides; open these settings again from the palette (GitHub & Jira settings)."))
+      .child(integration("github", "GitHub", svg(GH_ICON).w(20).h(20).text_color(t.foreground), "PRs and issues, through your gh login"))
+      .child(integration("jira", "Jira", image(JIRA_ICON).w(20).h(20), "Your issues and the sprint, through Atlassian's twg CLI"))
+      .child(div().h(8))
+      .child(heading("JIRA"))
+      .child(note("twg login profile (optional): use a saved twg profile other than the default."))
+      .child(field(this.profileInput))
+      .child(note("Sprint projects: the Jira project keys the Sprint tab covers."))
+      .child(field(this.keysInput))
       .child(heading("REPOS FOLDER"))
       .child(note("Where your clones live, read for the watch list. Repos one folder down (owner/repo) count too."))
       .child(h_flex().pb(16).gap(8).items_center()
@@ -531,12 +581,17 @@ export default class GitHub extends View {
     const save = () => {
       setShared("github.root", this.rootInput.value().trim() || null);
       setShared("github.watch", [...this.watchSel].sort());
+      setShared("integrations", { ...this.intOn });
+      setShared("jira.twgProfile", this.profileInput.value().trim() || null);
+      setShared("jira.keys", this.keysInput.value().split(/[\s,]+/).map(k => k.trim().toUpperCase()).filter(k => /^[A-Z][A-Z0-9_]*$/.test(k)));
+      // Both tools off: the panel goes; either on: it comes back.
+      run(this.intOn.github || this.intOn.jira ? "layout.show" : "layout.hide", { id: BLOCK });
       closeOverlay(this.overlay);
     };
     return v_flex().size_full().bg(t.popover).text_color(t.foreground)
       .child(h_flex().px(18).h(48).flex_none().gap(8).items_center().border_b(1).border_color(t.border)
         .child(svg(GH_ICON).w(15).h(15).text_color(t.foreground))
-        .child(div().text_size(13.5).font_semibold().child("GitHub settings"))
+        .child(div().text_size(13.5).font_semibold().child("GitHub & Jira settings"))
         .child(div().flex_1())
         .child(this.icon("w-close", "✕", () => closeOverlay(this.overlay), { size: 14 })))
       .child(v_flex().id("st-body").flex_1().overflow_y_scrollbar().px(14).py(12).child(body))
@@ -546,3 +601,5 @@ export default class GitHub extends View {
         .child(this.action("w-save", "Save", save, true)));
   }
 }
+
+installJira(GitHub.prototype);

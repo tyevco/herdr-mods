@@ -89,8 +89,30 @@ export class SidebarMenu {
     });
   }
 
+  // Closes this menu, the flyout it opened (if any) and, for a flyout, the menu it came from.
+  closeMenu() {
+    const p = props() || {};
+    if (this.flyout) closeOverlay(this.flyout);
+    if (p.parentOverlay) closeOverlay(p.parentOverlay);
+    if (p.overlay) closeOverlay(p.overlay);
+  }
+
+  // A submenu as a flyout: a second popup beside the row, holding only that submenu. The row's window position
+  // comes from the pointer event (its position less its position within the row); the row spans the menu's
+  // width less its padding. A flyout already open for another row is replaced.
+  openFlyout(item, e) {
+    if (this.flyoutFor === item.label) return;
+    if (this.flyout) closeOverlay(this.flyout);
+    const n = item.sub().length || 1;
+    const left = e.position.x - e.local_position.x, top = e.position.y - e.local_position.y;
+    this.flyoutFor = item.label;
+    this.flyout = openOverlay({ mod: "nest-side", kind: "popup", width: 260, height: Math.min(360, n * 28 + 12),
+      at: { x: left + (this.width ?? 240) - 6, y: top - 5 },
+      props: { ...this.options, overlay: undefined, flyout: item.label, parentOverlay: props()?.overlay } });
+  }
+
   machines() {
-    const close = () => closeOverlay(props().overlay);
+    const close = () => this.closeMenu();
     const active = spaces().find(s => s.active)?.machine ?? null;
     const next = machinesFromSpaces();
     const names = new Set([...machines(), ...(this.coreMachines ?? [])].map(m => m.name).filter(Boolean));
@@ -115,16 +137,16 @@ export class SidebarMenu {
     const { space: id } = this.options;
     const command = (label, icon, name) => ({ label, icon, hint: formatShortcut(keys().find(b => b.section === "global"
       && (b.action === name || b.action === `${name}:${id}`))?.keys, window()?.platform === "macos"), action: () => {
-      closeOverlay(props().overlay);
+      this.closeMenu();
       run(name, { id });
     } });
     const worktree = (label, action) => ({ label, icon: "git-branch", action: () => {
-      closeOverlay(props().overlay);
+      this.closeMenu();
       openOverlay({ mod: "worktree", kind: "dialog",
         ...(action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }),
         props: { space: id, action } });
     } });
-    const close = () => closeOverlay(props().overlay);
+    const close = () => this.closeMenu();
     const sp = spaces();
     const space = sp.find(s => s.id === id);
     const parents = spaceParents(sp);
@@ -157,7 +179,7 @@ export class SidebarMenu {
   // A tab row's menu: show it, make it the one its space's row is drawn from, rename, settle.
   tabItems() {
     const { space: id, tab: tabId } = this.options;
-    const close = () => closeOverlay(props().overlay);
+    const close = () => this.closeMenu();
     const space = spaces().find(s => s.id === id);
     const tab = space?.tabs?.find(x => x.id === tabId);
     if (!tab) return [{ label: "This tab is gone", icon: "x", action: close }];
@@ -177,7 +199,7 @@ export class SidebarMenu {
   // A pane row's menu (a pane of a split tab): focus it, zoom it, rename it, close it.
   paneItems() {
     const { space: id, tab: tabId, pane: paneId } = this.options;
-    const close = () => closeOverlay(props().overlay);
+    const close = () => this.closeMenu();
     const pane = panes().find(p => p.pane === paneId);
     if (!pane) return [{ label: "This pane is gone", icon: "x", action: close }];
     const focus = () => {
@@ -197,7 +219,7 @@ export class SidebarMenu {
   // An agent row's menu: nest it under another agent, unnest it, pin it.
   agentItems() {
     const address = this.options.agent;
-    const close = () => closeOverlay(props().overlay);
+    const close = () => this.closeMenu();
     const all = terminals();
     const list = agents();
     const agent = list.find(a => a.address === address);
@@ -229,20 +251,26 @@ export class SidebarMenu {
   chooseColor(token) {
     const id = this.options.space;
     if (spaces().some(s => s.id === id)) setShared("space.colors", { ...(shared("space.colors") ?? {}), [id]: token });
-    closeOverlay(props().overlay);
+    this.closeMenu();
   }
 
   render(t) {
     const kind = this.options.menu;
-    const menu = kind === "space" ? this.spaceItems() : kind === "tab" ? this.tabItems() : kind === "agent" ? this.agentItems() : kind === "pane" ? this.paneItems() : this.machines();
+    const full = kind === "space" ? this.spaceItems() : kind === "tab" ? this.tabItems() : kind === "agent" ? this.agentItems() : kind === "pane" ? this.paneItems() : this.machines();
+    // A flyout shows only its submenu, as plain rows.
+    const flyout = this.options.flyout ? full.find(m => m.label === this.options.flyout) : null;
+    const menu = flyout ? flyout.sub().map(s => ({ ...s, icon: null })) : full;
     const selected = shared("space.colors")?.[this.options.space] ?? DEFAULT_COLOR;
+    const closeFlyout = () => { if (this.flyout) { closeOverlay(this.flyout); this.flyout = null; this.flyoutFor = null; } };
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
+      .on_size_change((size, cx) => { this.width = size.width; })
       .when(Boolean(this.scroll) && menu.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))
       .when(!this.scroll, el => el.size_full().overflow_y_scrollbar().mode("hover"))
       .on_key_down((e, cx) => {
-        if (e.key === "escape") {
+        if (e.key === "escape" || (flyout && e.key === "left")) {
           if (this.colors) { this.colors = false; this.colorAt = -1; }
-          else closeOverlay(props().overlay);
+          else if (flyout) closeOverlay(props().overlay);  // just the flyout: back to its menu
+          else this.closeMenu();
         } else if (e.key === "up" || e.key === "down") {
           this.colorAt = -1;
           this.at = (this.at + (e.key === "down" ? 1 : menu.length - 1)) % menu.length;
@@ -261,15 +289,22 @@ export class SidebarMenu {
       })
       .children(menu.flatMap((item, i) => {
         const color = item.label === "Color";
-        const row = h_flex().id(`menu-item-${i}`).h(31).px(8).gap(9).rounded(7).items_center().flex_none()
-          .text_color(t.foreground).when(i === this.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
-          .on_click((_e, cx) => {
+        const row = h_flex().id(`menu-item-${i}`).h(flyout ? 28 : 31).px(8).gap(9).rounded(7).items_center().flex_none()
+          .text_color(item.disabled ? t.dim : t.foreground).when(i === this.at, el => el.bg(t.selected))
+          .when(!item.disabled, el => el.hover(s => s.bg(t.hover)).cursor_pointer())
+          // The pointer over a row with a submenu opens its flyout beside it; over any other row, closes it.
+          .on_mouse_move((e, cx) => {
+            if (item.sub) { if (this.flyoutFor !== item.label) { this.at = i; this.lastMove = e; this.openFlyout(item, e); cx.notify(); } }
+            else if (this.flyout) { closeFlyout(); cx.notify(); }
+          })
+          .on_click((e, cx) => {
+            if (item.disabled) return;
             this.at = i;
-            if (item.sub) this.open = this.open === item.label ? null : item.label;
+            if (item.sub) { this.flyoutFor = null; this.openFlyout(item, e?.position && e?.local_position ? e : this.lastMove); }
             else item.action();
             cx.notify();
           })
-          .child(icon(item.icon, 14).text_color(t.muted))
+          .when(Boolean(item.icon), el => el.child(icon(item.icon, 14).text_color(t.muted)))
           .child(div().flex_1().truncate().child(item.label))
           .when(Boolean(item.hint), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(item.hint)))
           .when(item.checked, el => el.child(icon("check", 14)))

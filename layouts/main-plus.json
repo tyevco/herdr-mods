@@ -260,15 +260,10 @@
     },
     "github_panel": {
       "kind": "switch",
-      "label": "GitHub panel",
-      "description": "The GitHub pull requests and issues panel on the right.",
+      "label": "Work panel",
+      "description": "The GitHub & Jira panel on the right. On: shown unless both tools are off in its settings.",
       "default": true,
       "set": {
-        "on": {
-          "github-panel": {
-            "hidden": false
-          }
-        },
         "off": {
           "github-panel": {
             "hidden": true

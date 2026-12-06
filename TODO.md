@@ -9,8 +9,9 @@
 - **ice: an agent with agents nested under it:** freezing the agent takes the nested ones (same machine, any tab or space), and thaw re-nests them.
 - **ice: a nested tree on the Mac**, frozen and thawed with the per-machine records (`~/.herdr-ice` on the Mac).
 
+- **Flyout submenus** (nest-side menus): hover a ▸ row, the submenu opens beside it; pick closes both; Esc/← closes just the flyout; positions at other zoom levels.
+- **Jira through twg inside herdr on the Mac** (login shell from the app): Mine / Sprint / All, search, send to agent.
+
 ## Ideas
 
-- **Submenus as flyouts** instead of the in-place accordions in nest-side's menus: a second popup opened beside the row on hover (`openOverlay({ kind: "popup", at: {x, y} })`), or one wider popup drawing the submenu beside the list.
 - Space nesting and the representing tab are kept in this window's shared state; keep them on the space's machine so every window sees them. Same for agents nested across machines (their label names the parent as this window names that machine).
-- Install the mods on the Mac's herdr window (`./install.sh`).

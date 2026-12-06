@@ -1,1 +1,8 @@
-{ "place": "none", "title": "GitHub" }
+{
+  "place": "none",
+  "title": "GitHub & Jira",
+  "overlay": { "kind": "dialog", "width": 480, "height": 680 },
+  "palette": [
+    { "title": "GitHub & Jira settings", "command": "mod.open", "args": { "name": "github" }, "words": "work panel integrations jira github twg settings" }
+  ]
+}

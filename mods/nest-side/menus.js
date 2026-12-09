@@ -1,8 +1,8 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, terminals, window } from "herdr";
+import { agents, closeOverlay, exec, hc, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, terminals, window } from "herdr";
 import { agentDescendants, agentParents, labelValue, nestSpace, representTab, setRepresent, spaceDescendants, spaceParents, writeAgentParent } from "./nest.js";
-import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
+import { attachTerminal, bridgeOf, coreMachines, startOnPod, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
 
 export function formatShortcut(keys, mac) {
   const labels = mac
@@ -64,6 +64,7 @@ export class SidebarMenu {
     this.focus.focus();
     this.open = options.open ?? null; // the submenu shown (its label)
     if (options.menu === "agent" || options.menu === "tab" || options.menu === "pane") return;
+    if (options.menu === "pods") { this.loadPods(cx); return; }
     if (options.menu !== "space") {
       this.scroll = ScrollHandle.new();
       cx.spawn(async cx => {
@@ -87,6 +88,88 @@ export class SidebarMenu {
         }
       } catch {}
     });
+  }
+
+  // The pods a herdr-cluster machine lets you use, as its bridge's doctor reports them
+  // (`whoami.pods`: yours and unowned ones; an operator sees all).
+  loadPods(cx) {
+    cx.spawn(async cx => {
+      try {
+        const b = bridgeOf((await coreMachines())?.find(k => k.name === this.options.machine));
+        if (!b) throw new Error("not a herdr-cluster");
+        // Running terminals on it in no space (no `where`), sub-agents left out (they go
+        // with their parent): what Attach offers.
+        hc(["ls", "--json"]).then(l => {
+          try {
+            const d = JSON.parse(l.stdout);
+            const ts = Array.isArray(d) ? d : d.terminals ?? [];
+            const live = new Set(ts.filter(t => t.state === "live").map(t => t.address));
+            this.loose = ts.filter(t => String(t.address).startsWith(`${this.options.machine}/`)
+              && t.state === "live" && !t.where && !live.has(t.parent));
+          } catch { this.loose = []; }
+          cx.notify();
+        });
+        const r = await exec(b.bridge, ["doctor", "--addr", b.addr, "--json"]);
+        const who = JSON.parse(r.stdout).whoami ?? {};
+        this.pods = who.pods ?? [];
+        this.variants = (who.variants ?? []).map(v => v.variant);
+        // Each running pod's image: from its set under variants (and node sets).
+        this.podVariant = {};
+        for (const v of who.variants ?? []) for (const st of v.sets ?? []) for (const p of st.connected ?? []) this.podVariant[p] = v.variant;
+        for (const n of who.nodes ?? []) for (const p of n.connected ?? []) this.podVariant[p] = n.variant;
+        this.nodes = who.nodes ?? [];
+      } catch (e) {
+        this.pods = [];
+        this.podsError = "Couldn't ask the cluster";
+      }
+      cx.notify();
+    });
+  }
+
+  // Three parts: the image (your variants; only with more than one), where (any pod,
+  // or one of your node sets of that image, starting its pod if need be), and the pods
+  // running now (a pin: the pod's own image).
+  podItems() {
+    const m = this.options.machine;
+    const close = () => this.closeMenu();
+    const variants = this.variants?.length ? this.variants : ["default"];
+    const picked = this.variant ?? shared("nest.podVariant") ?? "default";
+    const variant = variants.includes(picked) ? picked : "default";
+    const image = variants.length > 1 ? variants.map(v => ({
+      label: v === "default" ? "Default image" : `${v} image`, checked: v === variant,
+      action: () => { this.variant = v; setShared("nest.podVariant", v); },
+    })) : [];
+    const start = (where) => { close(); if (!where.pod && !where.node && variant === "default") run("space.new", { machine: m }); else startOnPod(m, { ...where, variant: where.pod ? null : variant }); };
+    const any = { label: "Any pod", hint: "cluster picks", icon: "server", separated: image.length > 0, action: () => start({}) };
+    if (!this.pods) return [...image, any, { label: "Loading\u2026", disabled: true }];
+    // Every node you have a set on; one without a set of the chosen image is greyed.
+    const nodeNames = [...new Set((this.nodes ?? []).map(n => n.node))].sort();
+    const nodes = nodeNames.map((name, k) => {
+      const n = (this.nodes ?? []).find(x => x.node === name && (x.variant ?? "default") === variant);
+      return {
+        label: `on ${name}`, icon: "server", separated: k === 0, disabled: !n,
+        hint: !n ? `no ${variant} set` : n.state === "up" ? "running" : n.state === "starting" ? "starting" : "starts a pod",
+        action: () => start({ node: name }),
+      };
+    });
+    const pods = this.pods.map((p, k) => ({
+      label: p.pod, separated: k === 0,
+      hint: p.account_healthy === false ? "no account yet" : p.drain && p.drain !== "active" ? p.drain
+        : `${this.podVariant?.[p.pod] ?? "?"} \u00b7 ${p.live_sessions ?? 0} live`,
+      disabled: p.drain && p.drain !== "active",
+      action: () => start({ pod: p.pod }),
+    }));
+    const none = !pods.length ? [{ label: this.podsError ?? "No pods running", disabled: true, separated: true }] : [];
+    // Attach: a running session in no space becomes one.
+    const loose = (this.loose ?? []).map((t, k) => {
+      const [, pod, local] = String(t.address).split("/");
+      return {
+        label: `Attach ${t.name ?? t.agent ?? local}`, separated: k === 0,
+        hint: `${pod?.replace(/^herdr-/, "")}/${local}${t.status ? ` \u00b7 ${t.status}` : ""}`,
+        action: () => { close(); attachTerminal(t.address); },
+      };
+    });
+    return [...image, any, ...nodes, ...pods, ...none, ...loose];
   }
 
   // Closes this menu, the flyout it opened (if any) and, for a flyout, the menu it came from.
@@ -256,7 +339,7 @@ export class SidebarMenu {
 
   render(t) {
     const kind = this.options.menu;
-    const full = kind === "space" ? this.spaceItems() : kind === "tab" ? this.tabItems() : kind === "agent" ? this.agentItems() : kind === "pane" ? this.paneItems() : this.machines();
+    const full = kind === "space" ? this.spaceItems() : kind === "tab" ? this.tabItems() : kind === "agent" ? this.agentItems() : kind === "pane" ? this.paneItems() : kind === "pods" ? this.podItems() : this.machines();
     // A flyout shows only its submenu, as plain rows.
     const flyout = this.options.flyout ? full.find(m => m.label === this.options.flyout) : null;
     const menu = flyout ? flyout.sub().map(s => ({ ...s, icon: null })) : full;

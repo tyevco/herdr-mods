@@ -5,10 +5,13 @@
 // nest-side adds (see nest.js): spaces nested under other spaces (drop onto the middle of
 // a row, or the menu's Nest under), foldable; a space's tabs listed under it; and a chosen
 // tab the row is drawn from (its folder, repo and branch) instead of the first one.
+// Pods: on a machine whose terminals carry herdr-cluster's `herdr-cluster/pod` label (a
+// herdr-cluster, like k3s), its spaces are grouped under a foldable header per pod, with
+// the node it runs on (`herdr-cluster/node`); a space goes where its first such terminal is.
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions, home } from "herdr";
+import { spaces, machines, panes, terminals, notify, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions, home } from "herdr";
 import { FOLDED, REPRESENT, SPACE_PARENTS, TABS_OPEN, pushAll, keyOfId, foldedSpace, nestSpace, representMap, representTab, spaceDescendants, spaceParents, tabsOpen, tabsMode, tabsShown, splitPanesOn, toggleFolded, toggleTabs } from "./nest.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
@@ -42,6 +45,89 @@ function spaceLocations(sp, ps) {
   });
   return { spaceByTab, locations };
 }
+// herdr-cluster's labels on its terminals (herdr-cluster README, "Where a terminal runs").
+const POD_LABEL = "herdr-cluster/pod";
+const NODE_LABEL = "herdr-cluster/node";
+const VARIANT_LABEL = "herdr-cluster/variant";
+
+// Space id -> { pod, node } of its first terminal (in pane order) that has a pod label.
+// `ps`: panes(), or null to read them here.
+function podsBySpace(sp, ps) {
+  const labels = new Map();
+  for (const term of terminals()) {
+    const pod = term.labels?.[POD_LABEL];
+    if (!pod) continue;
+    const at = { pod, node: term.labels?.[NODE_LABEL] || null, variant: term.labels?.[VARIANT_LABEL] || null };
+    labels.set(term.address, at);
+    // Also by its last two parts ("pod/tN"), in case panes name it with or without the machine.
+    labels.set(String(term.address).split("/").slice(-2).join("/"), at);
+  }
+  const out = new Map();
+  if (!labels.size) return out;
+  const spaceByTab = new Map();
+  for (const s of sp) for (const tab of s.tabs ?? []) spaceByTab.set(tab.id, s.id);
+  for (const pane of ps ?? panes()) {
+    const id = spaceByTab.get(pane.tab);
+    if (!id || out.has(id) || !pane.terminal) continue;
+    const at = labels.get(pane.terminal) ?? labels.get(pane.terminal.split("/").slice(-2).join("/"));
+    if (at) out.set(id, at);
+  }
+  return out;
+}
+
+// A machine added through herdr-bridge (a herdr-cluster): the bridge program and its --addr, else null.
+export function bridgeOf(machine) {
+  if (!machine?.via || typeof machine.target !== "string") return null;
+  const words = machine.target.trim().split(/\s+/);
+  const at = words.indexOf("--addr");
+  // The bridge program: …/herdr-bridge, or on Windows …\herdr-bridge.exe.
+  if (!/(^|[\\/])herdr-bridge(\.exe)?$/i.test(words[0] ?? "") || at < 0 || !words[at + 1]) return null;
+  return { bridge: words[0], addr: words[at + 1] };
+}
+
+// Starts a new space on herdr-cluster machine `m`: its shell pinned to `pod`
+// (herdr-cluster/on), or on your node set on `node` (herdr-cluster/node), on the image
+// `variant` (herdr.dev/variant; "default" or none: the default), labelled with a fresh
+// space and tab, which the app adopts. The sidebar shows it once it appears (shared
+// "nest.selectNew"). Returns null, or why it failed (the cluster refuses a pod, node or
+// image that isn't yours).
+export async function startOnPod(m, { pod, node, variant } = {}) {
+  const id = () => Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
+  const space = `sp${id()}`, tab = `tb${id()}`;
+  const labels = [`herdr.space=${space}`, `herdr.tab=${tab}`];
+  if (pod) labels.push(`herdr-cluster/on=${pod}`);
+  if (node) labels.push(`herdr-cluster/node=${node}`);
+  if (variant && variant !== "default") labels.push(`herdr.dev/variant=${variant}`);
+  const r = await hc(["run", "--bg", "--keep", "--no-parent", "--json", "--on", m, ...labels.flatMap(l => ["--label", l])]);
+  if (r.code === 0) { setShared("nest.selectNew", space); return null; }
+  let why;
+  try { why = JSON.parse(r.stdout || r.stderr).error?.message; } catch {}
+  const message = why || (r.stderr || r.stdout).trim().slice(0, 300) || "hc run failed";
+  const where = pod ?? (node ? `node ${node}` : m);
+  notify({ title: `Couldn't start a space on ${where}`, body: message, level: "error" });
+  return message;
+}
+
+// Attaches a running terminal that is in no space (`address`, e.g. k3s/pod/t7) as a new
+// space: labels it with a fresh space and tab, which the app adopts. Returns null, or why
+// it failed (a session that isn't yours is refused).
+export async function attachTerminal(address) {
+  const id = () => Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
+  const space = `sp${id()}`, tab = `tb${id()}`;
+  const r = await hc(["label", address, `herdr.space=${space}`, `herdr.tab=${tab}`]);
+  if (r.code === 0) { setShared("nest.selectNew", space); return null; }
+  const message = (r.stderr || r.stdout).trim().slice(0, 300) || "hc label failed";
+  notify({ title: `Couldn't attach ${address}`, body: message, level: "error" });
+  return message;
+}
+
+// A new space on machine `m`: on a herdr-cluster, the menu of where and which image
+// (menus.js podItems); elsewhere, straight away.
+export function newSpaceOn(m, machine) {
+  if (bridgeOf(machine)) openOverlay({ mod: "nest-side", kind: "popup", width: 260, height: 320, props: { menu: "pods", machine: m } });
+  else run("space.new", { machine: m ?? "" });
+}
+
 const RAIL_CELL = 32;
 // A space's name and its git tail never shrink below this, so a short one ("api")
 // stays readable instead of turning into an ellipsis next to a long branch.
@@ -164,11 +250,44 @@ export class SpaceList {
       for (const state of Object.values(this.reconnecting)) state.busy = false;
     } catch { this.reconnecting = {}; }
     try { this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]")); } catch { this.folded = new Set(); }
+    this.podStarting = new Set(); // "machine/pod" while a pod's + is starting a space there
+    this.loose = {}; // machine -> running terminals in no space, on a pod: [{ address, pod, label, status }]
+    this.looseKey = "";
+    try { this.podsFolded = new Set(JSON.parse(localStorage.getItem("pods.folded") ?? "[]")); } catch { this.podsFolded = new Set(); }
     if (checking()) return;
     this.refreshMachines(cx);
     cx.timer.every(15000, cx => { if (window()?.visible) this.refreshMachines(cx); });
+    // Sessions running on a cluster's pods but in no space: listed under their pod.
+    this.pollLoose(cx);
+    cx.timer.every(5000, cx => { if (window()?.visible) this.pollLoose(cx); });
     // Refresh only when the refs could have changed (see `due`).
     cx.timer.every(250, cx => { if (window()?.visible) this.checkNew(cx); });
+  }
+
+  // Live terminals at "machine/pod/tN" (a herdr-cluster's) with no space (`where`), sub-agents
+  // left out (they go with their parent), from the core's list.
+  pollLoose(cx) {
+    if (this.loosePolling) return;
+    this.loosePolling = true;
+    cx.spawn(async cx => {
+      try {
+        const r = await hc(["ls", "--json"]);
+        const d = JSON.parse(r.stdout);
+        const out = {};
+        const all = Array.isArray(d) ? d : d.terminals ?? [];
+        // A sub-agent goes with its parent while that runs; one whose parent is gone
+        // (a session csess resumed) stands alone.
+        const live = new Set(all.filter(t => t.state === "live").map(t => t.address));
+        for (const t of all) {
+          const parts = String(t.address).split("/");
+          if (parts.length !== 3 || t.state !== "live" || t.where || live.has(t.parent)) continue;
+          (out[parts[0]] ??= []).push({ address: t.address, pod: parts[1], label: t.name ?? t.agent ?? parts[2], status: t.status ?? null });
+        }
+        const key = JSON.stringify(out);
+        if (key !== this.looseKey) { this.looseKey = key; this.loose = out; cx.notify(); }
+      } catch {}
+      this.loosePolling = false;
+    });
   }
 
   save(key, value) {
@@ -491,6 +610,12 @@ export class SpaceList {
     // children, and machine headers, login notes and loading rows count too.
     this.activeAt = -1;
     let before = 0;
+    const pods = collapsed ? null : podsBySpace(sp, ps);
+    const selectNew = shared("nest.selectNew");
+    if (typeof selectNew === "string" && selectNew) {
+      const made = sp.find(s => s.id === selectNew || s.id.endsWith(`/${selectNew}`));
+      if (made) { setShared("nest.selectNew", null); if (!made.active) run("space.select", { id: made.id }); }
+    }
     const remote = [...new Set([...rows.map(r => r.w.machine).filter(Boolean), ...this.machines.map(m => m.name), ...Object.keys(this.reconnecting)])].sort();
     const loading = m => {
       const layout = ms.find(k => k.name === m)?.layout;
@@ -539,12 +664,13 @@ export class SpaceList {
               .on_click((_e, cx) => { cx.stop_propagation(); this.reconnect(machine, cx); })
               .child(repair?.busy ? "Connecting…" : "Connect"))))
           .when(connected, el => el.child(div().id(`machine-add-${m ?? "local"}`).flex_none().px(4).rounded(4).hover(s => s.bg(t.hover).text_color(t.foreground))
-            .on_click((_e, cx) => { cx.stop_propagation(); run("space.new", { machine: m ?? "" }); }).child("+")))
+            .when(Boolean(bridgeOf(machine)), el => el.tooltip("New space: any pod, or pick one"))
+            .on_click((_e, cx) => { cx.stop_propagation(); newSpaceOn(m, machine); }).child("+")))
           .child(div().size(6).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim))
           .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none()));
       const empty = h_flex().id(`machine-new-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).gap(7).items_center().rounded(7)
         .text_size(12).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
-        .on_click(() => run("space.new", { machine: m ?? "" }))
+        .on_click(() => newSpaceOn(m, machine))
         .when(collapsed, el => el.w(RAIL_CELL).rounded(6).justify_center().tooltip(`New space on ${m ?? "this computer"}`)
           .child(h_flex().size(18).rounded(5).border_1().border_color(t.dim).items_center().justify_center()
             .child(svg("mods/workspace-chrome/plus.svg").size(10))))
@@ -559,12 +685,109 @@ export class SpaceList {
             .text_size(11).text_color(t.foreground).bg(t.raised).cursor_pointer().hover(s => s.bg(t.hover))
             .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(login); this.copiedLogin = login; cx.notify(); })
             .child(this.copiedLogin === login ? "Copied" : "Copy")))] : [];
-      const drawn = folded || !mine.length ? { els: [], active: -1 } : expand(mine);
-      const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? drawn.els : [loading(m) ? loadingRow(m) : cell(empty)])];
+      const hasLoose = !collapsed && (this.loose?.[m]?.length ?? 0) > 0;
+      const drawn = folded || (!mine.length && !hasLoose) ? { els: [], active: -1 } : this.byPod(m, mine, expand, pods, t);
+      const items = [cell(head), ...guidance, ...(folded ? [] : drawn.els.length ? drawn.els : [loading(m) ? loadingRow(m) : cell(empty)])];
       const first = drawn.active;
       if (first >= 0) this.activeAt = before + 1 + guidance.length + first;
       before += items.length;
       return items;
+    });
+  }
+
+  // A machine's rows under a header per pod (see podsBySpace), after the spaces on no pod.
+  // A nested space stays with its top-level space. Without pods: just `expand`.
+  byPod(m, mine, expand, pods, t) {
+    const chunks = [];
+    for (const r of mine) {
+      if (r.depth === 0 || !chunks.length) chunks.push({ at: pods?.get(r.w.id) ?? null, rows: [] });
+      chunks[chunks.length - 1].rows.push(r);
+    }
+    const loose = pods ? this.loose?.[m] ?? [] : []; // none in the rail (pods is null there)
+    if (!chunks.some(c => c.at) && !loose.length) return expand(mine);
+    const groups = new Map();
+    for (const c of chunks) {
+      const pod = c.at?.pod ?? "";
+      if (!groups.has(pod)) groups.set(pod, { node: null, variant: null, rows: [] });
+      const g = groups.get(pod);
+      g.rows.push(...c.rows);
+      g.node ??= c.at?.node ?? null;
+      g.variant ??= c.at?.variant ?? null;
+    }
+    for (const l of loose) if (!groups.has(l.pod)) groups.set(l.pod, { node: null, variant: null, rows: [] });
+    const order = [...groups.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    const els = [];
+    let active = -1;
+    for (const pod of order) {
+      const { node, variant, rows } = groups.get(pod);
+      if (!pod) {
+        const d = expand(rows);
+        if (d.active >= 0) active = els.length + d.active;
+        els.push(...d.els);
+        continue;
+      }
+      const key = `${m}/${pod}`;
+      const folded = this.podsFolded.has(key);
+      const looseHere = loose.filter(l => l.pod === pod);
+      const spacesIn = rows.filter(r => r.depth === 0).length + looseHere.length;
+      const busy = rows.some(r => r.w.status === "blocked") ? t.blocked : rows.some(r => r.w.status === "working") ? t.working ?? t.accent : null;
+      els.push(h_flex().id(`pod-${key}`).h(24).flex_none().pl(18).pr(8).gap(6).items_center().rounded(6)
+        .text_size(11).text_color(t.dim).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.muted))
+        .tooltip(`pod ${pod}${node ? ` on node ${node}` : ""}${variant ? `, ${variant} image` : ""}`)
+        .on_click((_e, cx) => {
+          folded ? this.podsFolded.delete(key) : this.podsFolded.add(key);
+          this.save("pods.folded", [...this.podsFolded]);
+          cx.notify();
+        })
+        .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(10).flex_none())
+        // Every pod starts "herdr-": shown without it; the node only when the name lacks it (node sets).
+        .child(div().min_w(0).truncate().text_color(t.muted).child(pod.replace(/^herdr-/, "")))
+        .when(Boolean(node) && !pod.includes(node), el => el.child(div().min_w(0).truncate().child(`\u00b7 ${node}`)))
+        .when(Boolean(variant), el => el.child(div().flex_none().px(5).rounded(4).border_1().border_color(t.border)
+          .text_size(10).when(variant !== "default", el => el.text_color(t.accent).border_color(t.accent)).child(variant)))
+        .child(div().flex_1())
+        .child(div().id(`pod-add-${key}`).flex_none().px(4).rounded(4).hover(s => s.bg(t.hover).text_color(t.foreground))
+          .tooltip(`New space on ${pod}`)
+          .on_click((_e, cx) => { cx.stop_propagation(); this.newOnPod(m, pod, cx); })
+          .child(this.podStarting.has(key) ? "\u2026" : "+"))
+        .when(folded && Boolean(busy), el => el.child(div().size(6).rounded(3).flex_none().bg(busy)))
+        .when(folded, el => el.child(div().flex_none().child(String(spacesIn)))));
+      if (folded) {
+        if (rows.some(r => r.w.active)) active = els.length - 1;
+        continue;
+      }
+      const d = expand(rows);
+      if (d.active >= 0) active = els.length + d.active;
+      // One step in from the pod's header, each row still its own child (the list scrolls by them).
+      els.push(...d.els.map((el, i) => v_flex().id(`pod-row-${key}-${i}`).flex_none().pl(22).child(el)));
+      // Running here but in no space: click to attach it as one.
+      for (const l of looseHere) {
+        els.push(h_flex().id(`pod-loose-${l.address}`).h(26).flex_none().ml(22).px(8).gap(6).items_center().rounded(7)
+          .text_size(12).text_color(t.dim).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
+          .tooltip(`${l.address}: running, in no space. Click to attach it as a space.`)
+          .on_click((_e, cx) => { cx.spawn(async () => { await attachTerminal(l.address); }); })
+          .child(div().flex_none().child("\u21b3"))
+          .child(div().flex_1().min_w(0).truncate().child(l.label))
+          .when(l.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(10).flex_none().text_color(t.working).spin(900)))
+          .when(l.status === "blocked", el => el.child(div().size(6).rounded(3).flex_none().bg(t.blocked)))
+          .child(div().flex_none().text_size(11).child("attach")));
+      }
+    }
+    return { els, active };
+  }
+
+  // A new space whose shell runs on that pod: started with hc, pinned there
+  // (herdr-cluster/on), and labelled with a fresh space and tab, which the app adopts
+  // as a new space on the machine. The cluster refuses a pod that isn't yours.
+  newOnPod(m, pod, cx) {
+    const key = `${m}/${pod}`;
+    if (this.podStarting.has(key)) return;
+    this.podStarting.add(key);
+    cx.notify();
+    cx.spawn(async cx => {
+      await startOnPod(m, { pod });
+      this.podStarting.delete(key);
+      cx.notify();
     });
   }
 
